@@ -1,26 +1,39 @@
-"""Real SQLite repositories and HTTP redemption for MCP download links."""
+"""Real SQLite repositories and HTTP redemption for MCP download links.
+
+The capability is issued against a grant, and both halves of that grant are
+exercised here through the real adapters: the identity-owned ``oauth_grants``
+row (status and scopes, read through a projection) and the transform-owned
+folder binding. A folder that moves outside the binding, or a grant identity
+revokes, must stop a link that is already in the user's hands.
+"""
 
 import asyncio
 import io
-from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.testclient import TestClient
 
-from src.application.services.mcp.access_service import hash_secret
 from src.application.services.mcp.download_capability import DownloadUnavailable
 from src.domain.conversions.value_object.job_status import JobStatus
-from src.infrastructure.config.settings import get_settings
+from src.domain.security.value_object.agent_access_scope import FolderAccess, HistoryScope
+from src.infrastructure.adapters.repository.sql_mcp_grant_scope_repo import (
+    SQLMCPGrantScopeRepository,
+)
 from src.infrastructure.database.models import (
-    ConversionJobModel, MCPAgentGrantModel, MCPTokenModel, UserFileModel, UserFolderModel,
+    ConversionJobModel,
+    UserFileModel,
+    UserFolderModel,
 )
 from src.infrastructure.database.session import Base, get_db_session
 from src.presentation.api.dependencies.mcp_download import build_mcp_download_capabilities
 from src.presentation.api.dependencies.service_dependencies import get_encryption_service, get_minio_download_adapter
 from src.presentation.api.routers.v1.mcp_download import router
+
+GRANT = "grant"
 
 
 class Storage:
@@ -36,6 +49,23 @@ def test_real_repositories_enforce_folder_changes_and_revocation(tmp_path) -> No
     async def seed():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # Identity owns this table; transform reads a projection of it.
+            await conn.execute(
+                text(
+                    "CREATE TABLE oauth_grants ("
+                    "id VARCHAR(64) PRIMARY KEY, user_id INTEGER, client_id VARCHAR(255), "
+                    "client_name VARCHAR(255), scopes VARCHAR(255), status VARCHAR(16), "
+                    "resource VARCHAR(255), created_at DATETIME, last_used_at DATETIME, "
+                    "paused_at DATETIME, revoked_at DATETIME)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO oauth_grants (id, user_id, client_id, client_name, scopes, status) "
+                    "VALUES (:id, 7, 'client', 'client', 'documents.read', 'ACTIVE')"
+                ),
+                {"id": GRANT},
+            )
         async with factory() as db:
             db.add_all([
                 UserFolderModel(id="bound", user_id=7, name="bound"),
@@ -47,19 +77,19 @@ def test_real_repositories_enforce_folder_changes_and_revocation(tmp_path) -> No
                 ConversionJobModel(job_id="job", user_id=7, status=JobStatus.COMPLETED,
                                    source_format="docx", target_format="pdf", input_file="doc.docx",
                                    object_key="input/key", output_file="output/document.pdf"),
-                MCPAgentGrantModel(id="grant", user_id=7, client_id="client", client_name="client",
-                                   scopes="documents.read", status="ACTIVE", folder_access="FOLDER",
-                                   folder_id="bound"),
-                MCPTokenModel(token_hash=hash_secret("oauth-token"), grant_id="grant",
-                              client_id="client", subject="7", kind="ACCESS",
-                              scopes="documents.read", resource=get_settings().mcp_resource_url(),
-                              expires_at=datetime.now(UTC) + timedelta(hours=1)),
             ])
             await db.commit()
+            await SQLMCPGrantScopeRepository(session=db).upsert(
+                grant_id=GRANT,
+                user_id=7,
+                folder_access=FolderAccess.FOLDER,
+                folder_id="bound",
+                history_scope=HistoryScope.AGENT,
+            )
 
     async def issue():
         async with factory() as db:
-            return await build_mcp_download_capabilities(db).create_link("oauth-token", "job")
+            return await build_mcp_download_capabilities(db).create_link(GRANT, "job")
 
     async def set_folder(folder):
         async with factory() as db:
@@ -70,9 +100,10 @@ def test_real_repositories_enforce_folder_changes_and_revocation(tmp_path) -> No
 
     async def revoke():
         async with factory() as db:
-            grant = await db.get(MCPAgentGrantModel, "grant")
-            assert grant is not None
-            grant.status = "REVOKED"
+            await db.execute(
+                text("UPDATE oauth_grants SET status = 'REVOKED' WHERE id = :id"),
+                {"id": GRANT},
+            )
             await db.commit()
 
     async def override_db():

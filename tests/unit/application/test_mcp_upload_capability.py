@@ -28,10 +28,10 @@ from src.application.services.mcp.upload_capability import (
 from src.domain.conversions.entities.conversion_job import ConversionJob
 from src.domain.conversions.value_object.conversion_type import ConversionType
 from src.domain.conversions.value_object.job_status import JobStatus
-from src.domain.security.enitities.agent_grant import AgentGrant
 from src.domain.security.enitities.mcp_upload_intent import MCPUploadIntentStatus
 from src.domain.security.value_object.agent_access_scope import FolderAccess
 from src.domain.security.value_object.agent_scope import AgentScope
+from src.infrastructure.adapters.repository.sql_mcp_grant_authority import GrantAuthority
 from tests.fakes.fake_mcp_upload_intent_repo import FakeMCPUploadIntentRepository
 
 SECRET = "unit-test-secret-key-that-is-long-enough"
@@ -50,28 +50,29 @@ class Clock:
         self.now += seconds
 
 
-def grant(**overrides: Any) -> AgentGrant:
+def grant(**overrides: Any) -> GrantAuthority:
+    """The production grant authority, so the test cannot drift from it."""
     values: dict[str, Any] = {
         "id": "grant-1",
         "user_id": 7,
         "client_id": "client-1",
-        "client_name": "Test Agent",
         "scopes": (
             AgentScope.DOCUMENTS_READ,
             AgentScope.DOCUMENTS_WRITE,
             AgentScope.DOCUMENTS_CONVERT,
         ),
+        "status": "ACTIVE",
         "folder_access": FolderAccess.ALL,
     }
     values.update(overrides)
-    return AgentGrant(**values)
+    return GrantAuthority(**values)
 
 
 class FakeGrants:
-    def __init__(self, stored: AgentGrant | None) -> None:
+    def __init__(self, stored: GrantAuthority | None) -> None:
         self.stored = stored
 
-    async def get_grant(self, grant_id: str) -> AgentGrant | None:
+    async def get_grant(self, grant_id: str) -> GrantAuthority | None:
         return self.stored if self.stored is not None and self.stored.id == grant_id else None
 
 
@@ -152,7 +153,7 @@ def context(
 
 def build(
     *,
-    stored_grant: AgentGrant | None = None,
+    stored_grant: GrantAuthority | None = None,
     files: FakeFiles | None = None,
     intents: FakeMCPUploadIntentRepository | None = None,
     conversions: FakeConversions | None = None,

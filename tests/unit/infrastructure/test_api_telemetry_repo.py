@@ -11,7 +11,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.application.ports.api_telemetry_port import ApiLogFilters, McpActivityFilters
@@ -23,11 +23,7 @@ from src.domain.telemetry.entities.api_request_event import (
 from src.infrastructure.adapters.repository.sql_api_telemetry_repo import (
     SQLTelemetryRepository,
 )
-from src.infrastructure.database.models import (
-    APIKeyModel,
-    ApiRequestEventModel,
-    UserModel,
-)
+from src.infrastructure.database.models import ApiRequestEventModel, UserModel
 from src.infrastructure.database.session import Base
 
 BASE = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -39,6 +35,21 @@ def sqlite_session_factory():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # Identity-owned tables transform only reads through a projection.
+            # The API log names a key and the activity log names a connection by
+            # joining them, so the schema they read must exist here too.
+            await conn.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS oauth_grants "
+                    "(id VARCHAR(64) PRIMARY KEY, client_name VARCHAR(255))"
+                )
+            )
+            await conn.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS api_keys "
+                    "(id VARCHAR(64) PRIMARY KEY, name VARCHAR(255))"
+                )
+            )
         return engine, async_sessionmaker(bind=engine, expire_on_commit=False)
 
     engine, factory = asyncio.run(_setup())
@@ -63,15 +74,17 @@ async def _seed_user(factory, username: str) -> int:
 
 
 async def _seed_key(factory, *, key_id: str, user_id: int, name: str) -> None:
+    """Insert into the identity-owned ``api_keys`` table.
+
+    Transform no longer owns that table (nor an ORM model for it), but the API
+    log names a key by joining it. The projection is read-only, so the test
+    creates just the columns the join and the display name read.
+    """
+    del user_id
     async with factory() as session:
-        session.add(
-            APIKeyModel(
-                id=key_id,
-                key=f"secret-{key_id}",
-                user_id=user_id,
-                name=name,
-                status="ACTIVE",
-            )
+        await session.execute(
+            text("INSERT INTO api_keys (id, name) VALUES (:id, :name)"),
+            {"id": key_id, "name": name},
         )
         await session.commit()
 

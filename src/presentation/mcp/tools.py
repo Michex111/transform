@@ -599,17 +599,17 @@ def register_tools(mcp: MCPServer) -> None:
         Read-only. Requires documents.read. Never returns the file's internal
         storage location.
         """
-        token = get_access_token()
-        if token is None:
-            raise RuntimeError("MCP tool invoked without an authenticated access token.")
         async with _tool_scope() as (toolbox, ctx):
             # Ownership, folder confinement and the scope check all still apply;
             # this only decides whether a link may be minted.
             file_result = await toolbox.get_file(ctx, file_id)
             if not file_result.get("ok"):
                 return file_result
+            grant_id = ctx.grant_id
         try:
-            link = await create_mcp_file_download_link(token.token, file_id)
+            # Bound to the grant, not the token: identity may rotate or expire
+            # the access token without invalidating a link the user is holding.
+            link = await create_mcp_file_download_link(grant_id, file_id)
         except DownloadUnavailable:
             return {
                 "ok": False,
@@ -737,12 +737,10 @@ def register_tools(mcp: MCPServer) -> None:
         """
         async with _tool_scope() as (toolbox, ctx):
             result = await toolbox.get_conversion_status(ctx, job_id)
+            grant_id = ctx.grant_id
         if result.get("ok") and result.get("job", {}).get("status") == "COMPLETED":
-            token = get_access_token()
-            if token is None:
-                raise RuntimeError("MCP tool invoked without an authenticated access token.")
             try:
-                link = await create_mcp_download_link(token.token, job_id)
+                link = await create_mcp_download_link(grant_id, job_id)
             except DownloadUnavailable:
                 # Preserve status visibility without turning a denied link into
                 # a folder or job-existence oracle.
@@ -1036,13 +1034,11 @@ def register_tools(mcp: MCPServer) -> None:
         """
         async with _upload_scope() as (uploads, ctx):
             result = await uploads.get_status(ctx, upload_id)
+            grant_id = ctx.grant_id
         job = result.get("job")
         if result.get("ok") and isinstance(job, dict) and job.get("status") == "COMPLETED":
-            token = get_access_token()
-            if token is None:
-                raise RuntimeError("MCP tool invoked without an authenticated access token.")
             try:
-                link = await create_mcp_download_link(token.token, str(job["job_id"]))
+                link = await create_mcp_download_link(grant_id, str(job["job_id"]))
             except DownloadUnavailable:
                 # Keep the status visible without turning a denied link into an
                 # existence oracle for the job or its folder.

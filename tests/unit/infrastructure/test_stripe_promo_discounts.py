@@ -119,6 +119,9 @@ class _RecordingSessions:
 @pytest.fixture
 def stripe(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_unit")
+    # Settings rejects a Stripe key with no webhook secret (a checkout that
+    # charges while every event is refused); these cases only need the key.
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_unit")
     monkeypatch.setenv("STRIPE_PRICE_PRO", "price_pro")
     monkeypatch.setenv("STRIPE_PRICE_PRO_PLUS", "price_pro_plus")
     # A developer's .env must not change which UI mode these cases exercise.

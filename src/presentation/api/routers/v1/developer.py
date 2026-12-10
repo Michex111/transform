@@ -52,7 +52,7 @@ from src.domain.security.value_object.agent_scope import (
 )
 from src.domain.telemetry.value_object.request_metrics import METRIC_META, ApiMetric
 from src.infrastructure.adapters.repository.sql_api_telemetry_repo import SQLTelemetryRepository
-from src.infrastructure.auth.identity import IdentityInternalError, set_grant_status
+from src.infrastructure.auth import identity
 from src.infrastructure.logging.audit import log_connection_control
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.database.session import get_session_factory
@@ -689,8 +689,10 @@ async def _set_connection_status(
     account_id = current_user.id
     target_status = {"pause": "PAUSED", "resume": "ACTIVE", "revoke": "REVOKED"}[action]
     try:
-        updated = await set_grant_status(connection_id, account_id, target_status)
-    except IdentityInternalError as exc:
+        updated = await identity.set_grant_status(
+            connection_id, account_id, target_status
+        )
+    except identity.IdentityInternalError as exc:
         log_connection_control(
             action, str(account_id), connection_id, success=False
         )

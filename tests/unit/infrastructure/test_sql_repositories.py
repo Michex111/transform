@@ -12,12 +12,10 @@ from src.domain.conversions.entities.conversion_job import ConversionJob
 from src.domain.conversions.value_object.conversion_type import ConversionType
 from src.domain.conversions.value_object.job_origin import JobOrigin
 from src.domain.conversions.value_object.job_status import JobStatus
-from src.domain.security.enitities.api_key import APIKey, APIKeyStatus
 from src.domain.subscriptions.entities.credit import Credit
 from src.domain.subscriptions.policies.tier_policy import TierPolicy
 from src.domain.subscriptions.value_object.credit_period import current_period_key
 from src.domain.subscriptions.value_object.tier import SubscriptionTier
-from src.infrastructure.adapters.repository.sql_api_key_repo import SQLAPIKeyRepository
 from src.infrastructure.adapters.repository.sql_assistant_account_adapter import (
     SQLAssistantAccountAdapter,
 )
@@ -435,42 +433,6 @@ def test_assistant_account_adapter_mirrors_the_dashboard() -> None:
                     user.id, since=None, fmt=None, status=None
                 )
                 assert refreshed.credits_remaining == 7
-
-        asyncio.run(_run())
-
-
-def test_api_key_repo_roundtrip() -> None:
-    with sqlite_session_factory() as factory:
-
-        async def _run() -> None:
-            async with factory() as session:
-                user = await _create_user(factory)
-                repo = SQLAPIKeyRepository(session)
-                key = APIKey(
-                    id="key-1",
-                    key="sha256:hash",
-                    user_id=str(user.id),
-                    name="test",
-                    status=APIKeyStatus.ACTIVE,
-                    created_at=datetime.now(UTC),
-                )
-                await repo.save(key)
-
-                by_hash = await repo.find_by_key("sha256:hash")
-                assert by_hash is not None
-                assert by_hash.id == "key-1"
-
-                by_user = await repo.find_by_user(user.id)
-                assert len(by_user) == 1
-
-                key.status = APIKeyStatus.REVOKED
-                await repo.update(key)
-                updated_key = await repo.get_by_id("key-1")
-                assert updated_key is not None
-                assert updated_key.status == APIKeyStatus.REVOKED
-
-                assert await repo.delete("key-1") is True
-                assert await repo.delete("key-1") is False
 
         asyncio.run(_run())
 

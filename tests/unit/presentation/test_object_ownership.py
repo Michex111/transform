@@ -12,6 +12,8 @@ from typing import cast
 import pytest
 from fastapi import HTTPException
 
+from transform_identity_client import Principal
+
 from src.application.services.files.transfer_service import TransferService
 from src.domain.conversions.entities.conversion_job import ConversionJob
 from src.domain.conversions.value_object.conversion_type import ConversionType
@@ -20,7 +22,6 @@ from src.infrastructure.adapters.repository.sql_conversion_job_repo import (
 )
 from src.infrastructure.adapters.repository.sql_user_file_repo import SQLUserFileRepository
 from src.infrastructure.adapters.storage.minio_storage_adapter import MinioUrlStorageAdapter
-from src.infrastructure.database.models import UserModel
 from src.presentation.api.routers.v1 import conversions as conversions_router
 from src.presentation.api.routers.v1 import files as files_router
 from src.presentation.schemas.files import PresignedUrlsRequest
@@ -83,7 +84,7 @@ def test_presigned_urls_returns_url_for_an_owned_key() -> None:
     result = _run(
         files_router.generate_presigned_urls(
             PresignedUrlsRequest(object_keys=["uploads/mine.pdf"]),
-            cast(UserModel, _User(1)),
+            cast(Principal, _User(1)),
             cast(MinioUrlStorageAdapter, storage),
             cast(SQLUserFileRepository, FakeUserFileRepo(owned={"uploads/mine.pdf"})),
             cast(SQLConversionJobRepository, FakeJobKeyRepo(owned=set())),
@@ -101,7 +102,7 @@ def test_presigned_urls_allows_a_conversion_job_output_key() -> None:
     result = _run(
         files_router.generate_presigned_urls(
             PresignedUrlsRequest(object_keys=["conversions/out.docx"]),
-            cast(UserModel, _User(1)),
+            cast(Principal, _User(1)),
             cast(MinioUrlStorageAdapter, storage),
             cast(SQLUserFileRepository, FakeUserFileRepo(owned=set())),
             cast(SQLConversionJobRepository, FakeJobKeyRepo(owned={"conversions/out.docx"})),
@@ -117,7 +118,7 @@ def test_presigned_urls_rejects_a_key_the_caller_does_not_own() -> None:
         _run(
             files_router.generate_presigned_urls(
                 PresignedUrlsRequest(object_keys=["uploads/someone-else.pdf"]),
-                cast(UserModel, _User(1)),
+                cast(Principal, _User(1)),
                 cast(MinioUrlStorageAdapter, storage),
                 cast(SQLUserFileRepository, FakeUserFileRepo(owned=set())),
                 cast(SQLConversionJobRepository, FakeJobKeyRepo(owned=set())),
@@ -136,7 +137,7 @@ def test_presigned_urls_rejects_traversal_key() -> None:
         _run(
             files_router.generate_presigned_urls(
                 PresignedUrlsRequest(object_keys=["../secret"]),
-                cast(UserModel, _User(1)),
+                cast(Principal, _User(1)),
                 cast(MinioUrlStorageAdapter, storage),
                 cast(SQLUserFileRepository, FakeUserFileRepo(owned=set())),
                 cast(SQLConversionJobRepository, FakeJobKeyRepo(owned=set())),
@@ -151,7 +152,7 @@ def test_presigned_urls_raises_on_first_missing_key_in_order() -> None:
         _run(
             files_router.generate_presigned_urls(
                 PresignedUrlsRequest(object_keys=["uploads/a.pdf", "uploads/missing.pdf"]),
-                cast(UserModel, _User(1)),
+                cast(Principal, _User(1)),
                 cast(MinioUrlStorageAdapter, storage),
                 cast(SQLUserFileRepository, FakeUserFileRepo(owned={"uploads/a.pdf", "uploads/missing.pdf"})),
                 cast(SQLConversionJobRepository, FakeJobKeyRepo(owned=set())),
@@ -190,7 +191,7 @@ def test_authenticated_router_hides_ownerless_guest_job() -> None:
         _run(
             conversions_router.get_conversion_job(
                 "job-1",
-                cast(UserModel, _User(1)),
+                cast(Principal, _User(1)),
                 cast(SQLConversionJobRepository, FakeJobRepository(_job(user_id=None))),
                 cast(TransferService, _FakeTransferService()),
                 None,
@@ -204,7 +205,7 @@ def test_authenticated_router_hides_another_users_job() -> None:
         _run(
             conversions_router.get_conversion_job(
                 "job-1",
-                cast(UserModel, _User(1)),
+                cast(Principal, _User(1)),
                 cast(SQLConversionJobRepository, FakeJobRepository(_job(user_id=2))),
                 cast(TransferService, _FakeTransferService()),
                 None,
@@ -217,7 +218,7 @@ def test_authenticated_router_returns_own_job() -> None:
     response = _run(
         conversions_router.get_conversion_job(
             "job-1",
-            cast(UserModel, _User(1)),
+            cast(Principal, _User(1)),
             cast(SQLConversionJobRepository, FakeJobRepository(_job(user_id=1))),
             cast(TransferService, _FakeTransferService()),
             None,

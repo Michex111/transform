@@ -20,7 +20,6 @@ reintroduce the two-source-of-truth problem the split exists to remove.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable
 from typing import Protocol
 
@@ -36,17 +35,6 @@ from src.application.services.mcp.grant_context import GrantContext
 #: ``ALL_SCOPES`` by the request markers (``offline_access``); unknown values are
 #: refused rather than silently narrowed.
 _KNOWN_SCOPE_VALUES = frozenset(KNOWN_REQUEST_SCOPES)
-
-
-def hash_secret(value: str) -> str:
-    """SHA-256 hex digest of a credential, for storage.
-
-    SHA-256 (not bcrypt) is correct here: these are 256-bit random values, not
-    user-chosen passwords, so there is no dictionary to attack and the lookup
-    must stay a fast unique-index hit. Shared with the download-capability
-    module so both sides of a token hash agree.
-    """
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 class GrantScopeRepositoryPort(Protocol):

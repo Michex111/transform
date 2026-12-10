@@ -64,6 +64,9 @@ def _card(
 def stripe(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A real ``StripeService`` whose SDK client is a set of recorders."""
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_unit")
+    # Settings rejects a Stripe key with no webhook secret (a checkout that
+    # charges while every event is refused); these cases only need the key.
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_unit")
     get_settings.cache_clear()
 
     service = StripeService()

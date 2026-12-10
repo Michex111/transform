@@ -55,6 +55,7 @@ from src.presentation.api.routers.v1 import (
     workspaces,
 )
 from src.presentation.api.routers.v1 import mcp as mcp_routes
+from src.presentation.api.routers.v1 import mcp_download, mcp_upload
 from src.presentation.mcp.server import (
     MCP_MOUNT_PATH,
     LazyMCPMount,
@@ -374,6 +375,11 @@ app.include_router(developer.router)
 # and the user-facing consent + management endpoints under the versioned prefix.
 app.include_router(mcp_routes.well_known_router)
 app.include_router(mcp_routes.router)
+# Transform-local capability tokens: the redemption endpoint for short-lived
+# browser download links, and the endpoint that receives one attached file.
+# Both are bearer-capability routes, not OAuth endpoints.
+app.include_router(mcp_download.router)
+app.include_router(mcp_upload.router)
 # Internal callbacks from transform-identity (purge). Token-protected and
 # excluded from the schema; never routed publicly.
 app.include_router(internal.router)

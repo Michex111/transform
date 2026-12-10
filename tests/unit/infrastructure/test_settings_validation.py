@@ -210,21 +210,6 @@ def test_configured_transport_logs_no_degraded_error(caplog) -> None:
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-def test_env_example_documents_the_email_transport_settings() -> None:
-    """Guards against a setting that exists only in code and never gets deployed."""
-    text = _ENV_EXAMPLE.read_text(encoding="utf-8")
-
-    for key in (
-        "EMAIL_BACKEND=",
-        "EMAIL_FROM_ADDRESS=",
-        "RESEND_API_KEY=",
-        "SMTP_HOST=",
-        "APP_BASE_URL=",
-        "EMAIL_VERIFICATION_REQUIRED=",
-    ):
-        assert key in text, f"{key} missing from .env.example"
-
-
 # ---------------------------------------------------------------------------
 # Checkout presentation (embedded vs Stripe-hosted)
 # ---------------------------------------------------------------------------

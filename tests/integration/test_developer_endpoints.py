@@ -18,11 +18,11 @@ from typing import Generator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 import src.presentation.api.main as api_main
-from src.domain.security.enitities.agent_grant import AgentGrantStatus
 from src.domain.telemetry.entities.api_request_event import (
     ApiRequestEvent,
     McpToolInvocation,
@@ -31,8 +31,8 @@ from src.domain.telemetry.entities.api_request_event import (
 from src.infrastructure.adapters.repository.sql_api_telemetry_repo import (
     SQLTelemetryRepository,
 )
-from src.infrastructure.adapters.repository.sql_mcp_repo import SQLMCPRepository
-from src.infrastructure.database.models import APIKeyModel, UserModel
+from src.infrastructure.auth import identity
+from src.infrastructure.database.models import UserModel
 from src.infrastructure.database.session import Base, get_db_session
 from src.presentation.api.dependencies.auth_dependencies import get_current_user
 from src.presentation.api.middleware.rate_limit import RateLimitMiddleware
@@ -56,11 +56,28 @@ class FakeUser:
     id: int
 
 
+#: The identity-owned tables transform reads through projections. They are not
+#: part of this service's ORM metadata (identity owns them), so the test creates
+#: the columns the read models actually project.
+_IDENTITY_SCHEMA = (
+    "CREATE TABLE api_keys ("
+    "id VARCHAR(64) PRIMARY KEY, key VARCHAR(255), user_id INTEGER, "
+    "name VARCHAR(255), status VARCHAR(16))",
+    "CREATE TABLE oauth_grants ("
+    "id VARCHAR(64) PRIMARY KEY, user_id INTEGER, client_id VARCHAR(255), "
+    "client_name VARCHAR(255), scopes VARCHAR(255), status VARCHAR(16), "
+    "resource VARCHAR(255), created_at DATETIME, last_used_at DATETIME, "
+    "paused_at DATETIME, revoked_at DATETIME)",
+)
+
+
 def _seed(db_path: str) -> None:
     async def _run() -> None:
         engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            for statement in _IDENTITY_SCHEMA:
+                await conn.execute(text(statement))
         factory = async_sessionmaker(bind=engine, expire_on_commit=False)
         now = datetime.now(UTC)
         async with factory() as session:
@@ -75,14 +92,12 @@ def _seed(db_path: str) -> None:
                         created_at=now,
                     )
                 )
-            session.add(
-                APIKeyModel(
-                    id="key-mine",
-                    key="secret-key-mine",
-                    user_id=ME,
-                    name="Production SDK",
-                    status="ACTIVE",
-                )
+            await session.execute(
+                text(
+                    "INSERT INTO api_keys (id, key, user_id, name, status) "
+                    "VALUES ('key-mine', 'secret-key-mine', :user_id, 'Production SDK', 'ACTIVE')"
+                ),
+                {"user_id": ME},
             )
             await session.commit()
 
@@ -118,32 +133,26 @@ def _seed(db_path: str) -> None:
 
             # The same third-party application, authorized by BOTH users — the
             # case that must not let one user's control affect the other's.
-            mcp = SQLMCPRepository(session)
-            from src.domain.security.enitities.agent_grant import AgentGrant
-            from src.domain.security.value_object.agent_scope import AgentScope
-
-            await mcp.upsert_grant(
-                AgentGrant(
-                    id="grant-me",
-                    user_id=ME,
-                    client_id="client-shared",
-                    client_name="Example Agent",
-                    scopes=(AgentScope.DOCUMENTS_READ, AgentScope.DOCUMENTS_CONVERT),
-                    status=AgentGrantStatus.ACTIVE,
-                    created_at=now,
+            # Grants are identity-owned rows transform only reads.
+            for grant_id, user_id, scopes in (
+                ("grant-me", ME, "documents.read documents.convert"),
+                ("grant-other", OTHER, "documents.read"),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO oauth_grants "
+                        "(id, user_id, client_id, client_name, scopes, status, created_at) "
+                        "VALUES (:id, :user_id, 'client-shared', 'Example Agent', :scopes, "
+                        "'ACTIVE', :created_at)"
+                    ),
+                    {
+                        "id": grant_id,
+                        "user_id": user_id,
+                        "scopes": scopes,
+                        "created_at": now,
+                    },
                 )
-            )
-            await mcp.upsert_grant(
-                AgentGrant(
-                    id="grant-other",
-                    user_id=OTHER,
-                    client_id="client-shared",
-                    client_name="Example Agent",
-                    scopes=(AgentScope.DOCUMENTS_READ,),
-                    status=AgentGrantStatus.ACTIVE,
-                    created_at=now,
-                )
-            )
+            await session.commit()
             await telemetry.save_invocations(
                 [
                     McpToolInvocation(
@@ -184,8 +193,71 @@ def _seed(db_path: str) -> None:
     asyncio.run(_run())
 
 
+def _db_backed_set_grant_status(db_path: str):
+    """A stand-in for identity's ``POST /internal/grants/{id}/status``.
+
+    Connection control moved to identity with the split; transform only forwards
+    the request and re-reads the stored grant. Modelling identity's own rules
+    here (ownership, and revocation as terminal) keeps the round-trip assertions
+    honest without a second service.
+    """
+
+    async def set_grant_status(grant_id: str, user_id: int, status: str) -> dict | None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                row = (
+                    await conn.execute(
+                        text("SELECT user_id, status FROM oauth_grants WHERE id = :id"),
+                        {"id": grant_id},
+                    )
+                ).first()
+                # Not found and not-owned are one answer, so the router can keep
+                # them indistinguishable.
+                if row is None or int(row[0]) != user_id:
+                    return None
+                if row[1] == "REVOKED" and status != "REVOKED":
+                    # Revocation is terminal; regaining access needs a new consent.
+                    return None
+                now = datetime.now(UTC).isoformat(sep=" ")
+                if status == "PAUSED":
+                    await conn.execute(
+                        text(
+                            "UPDATE oauth_grants SET status = 'PAUSED', paused_at = :now "
+                            "WHERE id = :id"
+                        ),
+                        {"id": grant_id, "now": now},
+                    )
+                elif status == "ACTIVE":
+                    await conn.execute(
+                        text(
+                            "UPDATE oauth_grants SET status = 'ACTIVE', paused_at = NULL "
+                            "WHERE id = :id"
+                        ),
+                        {"id": grant_id},
+                    )
+                else:
+                    await conn.execute(
+                        text(
+                            "UPDATE oauth_grants SET status = 'REVOKED', paused_at = NULL, "
+                            "revoked_at = :now WHERE id = :id"
+                        ),
+                        {"id": grant_id, "now": now},
+                    )
+        finally:
+            await engine.dispose()
+        return {"id": grant_id, "status": status}
+
+    return set_grant_status
+
+
 @contextmanager
-def developer_client(db_path: str, *, user_id: int = ME) -> Generator[TestClient, None, None]:
+def developer_client(
+    db_path: str,
+    *,
+    user_id: int = ME,
+    set_grant_status=None,
+) -> Generator[TestClient, None, None]:
     _seed(db_path)
 
     async def no_op_initialize_database() -> None:
@@ -206,6 +278,7 @@ def developer_client(db_path: str, *, user_id: int = ME) -> Generator[TestClient
 
     original_init = api_main.initialize_database
     original_is_allowed = RateLimitMiddleware._is_allowed
+    original_set_grant_status = identity.set_grant_status
 
     async def allow_all(self, key, limit, window=60):
         del self, key, limit, window
@@ -213,6 +286,7 @@ def developer_client(db_path: str, *, user_id: int = ME) -> Generator[TestClient
 
     api_main.initialize_database = no_op_initialize_database
     RateLimitMiddleware._is_allowed = allow_all
+    identity.set_grant_status = set_grant_status or _db_backed_set_grant_status(db_path)
     api_main.app.dependency_overrides[get_db_session] = override_db
     api_main.app.dependency_overrides[get_current_user] = lambda: FakeUser(id=user_id)
     api_main.app.dependency_overrides[developer_module.get_stream_session_factory] = (
@@ -227,6 +301,7 @@ def developer_client(db_path: str, *, user_id: int = ME) -> Generator[TestClient
         api_main.app.dependency_overrides.clear()
         api_main.initialize_database = original_init
         RateLimitMiddleware._is_allowed = original_is_allowed
+        identity.set_grant_status = original_set_grant_status
 
 
 # ---------------------------------------------------------------------------
@@ -437,10 +512,30 @@ def test_revoke_is_terminal_through_the_api(tmp_path) -> None:
         assert revoked.status_code == 200
         assert revoked.json()["connection"]["status"] == "REVOKED"
 
-        # Pausing a revoked connection is refused with a clear 400.
+        # Revocation is terminal. Identity now owns the transition rules, and a
+        # revoked grant cannot be moved back, so the refusal arrives as the same
+        # 404 an unknown connection gets (a distinct code would confirm it exists).
         paused = client.post(f"{CONNECTIONS}/grant-me/pause")
-        assert paused.status_code == 400
-        assert "revoked" in paused.json()["detail"].lower()
+        assert paused.status_code == 404
+
+        # The stored state is unchanged: the pause did not take effect.
+        current = client.get(CONNECTIONS, params={"range": "24h"}).json()
+        assert current["connections"][0]["status"] == "REVOKED"
+
+
+def test_an_identity_outage_is_a_503_not_a_404(tmp_path) -> None:
+    """An unreachable identity must not be reported as "connection not found"."""
+
+    async def unavailable(grant_id: str, user_id: int, status: str) -> dict | None:
+        raise identity.IdentityInternalError("identity is unreachable")
+
+    with developer_client(
+        str(tmp_path / "outage.db"), set_grant_status=unavailable
+    ) as client:
+        response = client.post(f"{CONNECTIONS}/grant-me/pause")
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "IDENTITY_UNAVAILABLE"
 
 
 def test_controlling_another_users_connection_is_a_404(tmp_path) -> None:

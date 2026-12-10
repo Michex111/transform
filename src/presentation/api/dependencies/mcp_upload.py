@@ -33,7 +33,9 @@ from src.domain.security.enitities.mcp_upload_intent import MCPUploadIntent
 from src.infrastructure.adapters.repository.sql_conversion_job_repo import (
     SQLConversionJobRepository,
 )
-from src.infrastructure.adapters.repository.sql_mcp_repo import SQLMCPRepository
+from src.infrastructure.adapters.repository.sql_mcp_grant_authority import (
+    SQLMcpGrantAuthorityRepository,
+)
 from src.infrastructure.adapters.repository.sql_mcp_upload_intent_repo import (
     SQLMCPUploadIntentRepository,
 )
@@ -120,7 +122,9 @@ def build_mcp_upload_endpoint(
 
     capabilities = MCPUploadCapabilities(
         intents=SQLMCPUploadIntentRepository(session=session),
-        grants=SQLMCPRepository(session=session),
+        # The grant authority joins identity's grant (status/scopes) with the
+        # transform folder binding, so redemption re-checks both.
+        grants=SQLMcpGrantAuthorityRepository(session),
         files=files,
         conversions=SQLConversionJobRepository(session=session),
         # The endpoint never creates an intent or reads a status, so it does not

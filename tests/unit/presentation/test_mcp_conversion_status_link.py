@@ -32,16 +32,17 @@ def setup_status(monkeypatch, response: dict[str, Any], *, fail: bool = False):
 
     @asynccontextmanager
     async def scope():
-        yield Toolbox(), object()
+        # The download link is minted against the grant, not the access token,
+        # so a refresh cannot invalidate a URL the user is already holding.
+        yield Toolbox(), SimpleNamespace(grant_id="grant-1")
 
-    async def issue(token: str, job_id: str):
-        calls.append((token, job_id))
+    async def issue(grant_id: str, job_id: str):
+        calls.append((grant_id, job_id))
         if fail:
             raise DownloadUnavailable()
         return {"download_url": "https://example.test/download#cap", "expires_in_seconds": 300}
 
     monkeypatch.setattr(tools, "_tool_scope", scope)
-    monkeypatch.setattr(tools, "get_access_token", lambda: SimpleNamespace(token="verified"))
     monkeypatch.setattr(tools, "create_mcp_download_link", issue)
     server = RecordingServer()
     tools.register_tools(server)  # type: ignore[arg-type]
@@ -54,8 +55,8 @@ def test_completed_status_returns_capability(monkeypatch) -> None:
     assert result["job"]["status"] == "COMPLETED"
     assert result["download_url"] == "https://example.test/download#cap"
     assert result["expires_in_seconds"] == 300
-    assert calls == [("verified", "job")]
-    assert "verified" not in repr(result)
+    assert calls == [("grant-1", "job")]
+    assert "grant-1" not in repr(result)
 
 
 @pytest.mark.parametrize("response", [
@@ -79,4 +80,4 @@ def test_unavailable_link_does_not_change_successful_status(monkeypatch) -> None
     assert result["ok"] is True
     assert "download_url" not in result
     assert "not available" in result["download_note"]
-    assert calls == [("verified", "job")]
+    assert calls == [("grant-1", "job")]

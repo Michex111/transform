@@ -1,4 +1,10 @@
-"""Tests for rate-limit key resolution (per-API-key, auth paths)."""
+"""Tests for rate-limit key resolution (per-API-key, bearer, guest, dispatch).
+
+The credential-guessing endpoints (``/api/users/token``, ``refresh``,
+``forgot-password``, ``reset-password``) and their strict per-IP bucket moved to
+``transform-identity`` with the routes themselves, so the assertions that pinned
+them live there now.
+"""
 
 
 from src.presentation.api.middleware.rate_limit import RateLimitMiddleware
@@ -33,41 +39,6 @@ def test_api_key_requests_use_per_key_limit() -> None:
     key, limit = mw._resolve_limit(req)  # type: ignore[arg-type]
     assert key.startswith("apikey:")
     assert limit == 1000
-
-
-def test_auth_endpoints_get_stricter_limit() -> None:
-    mw = _middleware()
-    mw._settings = type("S", (), {"RATE_LIMIT_AUTH": 10})()  # type: ignore[assignment]
-    req = _FakeRequest("/api/users/token")
-
-    key, limit = mw._resolve_limit(req)  # type: ignore[arg-type]
-    assert key.endswith(":auth")
-    assert limit == 10
-
-
-def test_random_api_key_header_does_not_escape_the_auth_limit() -> None:
-    """SEC-3: a throwaway X-API-Key must not buy the 1000/min bucket on login."""
-    mw = _middleware()
-    mw._settings = type(  # type: ignore[assignment]
-        "S", (), {"RATE_LIMIT_AUTH": 10, "RATE_LIMIT_API_KEY_DEFAULT": 1000}
-    )()
-    req = _FakeRequest("/api/users/token", headers={"x-api-key": "tr_attacker"})
-
-    key, limit = mw._resolve_limit(req)  # type: ignore[arg-type]
-    assert key == "ip:1.2.3.4:auth"
-    assert limit == 10
-
-
-def test_bearer_header_does_not_escape_the_auth_limit() -> None:
-    mw = _middleware()
-    mw._settings = type(  # type: ignore[assignment]
-        "S", (), {"RATE_LIMIT_AUTH": 10, "RATE_LIMIT_AUTHENTICATED": 600}
-    )()
-    req = _FakeRequest("/api/users/refresh", headers={"authorization": "Bearer junk"})
-
-    key, limit = mw._resolve_limit(req)  # type: ignore[arg-type]
-    assert key == "ip:1.2.3.4:auth"
-    assert limit == 10
 
 
 def test_guest_path_uses_guest_limit() -> None:
@@ -164,22 +135,6 @@ def test_dispatch_applies_to_api_paths() -> None:
     assert first == "ok"
     # Second request within the window should be blocked with a 429.
     assert getattr(second, "status_code", None) == 429
-
-
-def test_password_reset_endpoints_use_the_strict_auth_bucket() -> None:
-    """Recovery is unauthenticated and either acts on a secret or sends mail.
-
-    `forgot-password` on the loose per-IP default would be a cheap mail-bomb
-    aimed at a third party, and `reset-password` is a token-guessing surface
-    exactly like `/verify-email`.
-    """
-    mw = _middleware()
-    mw._settings = type("S", (), {"RATE_LIMIT_AUTH": 10})()  # type: ignore[assignment]
-
-    for path in ("/api/users/forgot-password", "/api/users/reset-password"):
-        key, limit = mw._resolve_limit(_FakeRequest(path))  # type: ignore[arg-type]
-        assert key.endswith(":auth"), path
-        assert limit == 10, path
 
 
 def test_in_memory_fallback_bounds_the_number_of_tracked_keys(monkeypatch) -> None:

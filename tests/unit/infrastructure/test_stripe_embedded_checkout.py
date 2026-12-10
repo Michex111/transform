@@ -70,6 +70,9 @@ def stripe(monkeypatch: pytest.MonkeyPatch) -> Any:
     ``STRIPE_CHECKOUT_UI_MODE`` must not be able to change the verdict.
     """
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_unit")
+    # Settings rejects a Stripe key with no webhook secret (a checkout that
+    # charges while every event is refused); these cases only need the key.
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_unit")
     monkeypatch.setenv("APP_BASE_URL", "https://transform-to.com")
     monkeypatch.delenv("STRIPE_CHECKOUT_UI_MODE", raising=False)
     monkeypatch.delenv("STRIPE_CHECKOUT_LOGO_URL", raising=False)

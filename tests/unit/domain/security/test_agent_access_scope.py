@@ -6,7 +6,7 @@ Drive. The fail-closed direction is the property under test throughout — the
 question is never "does it parse?" but "what happens when it cannot?".
 """
 
-from src.domain.security.enitities.agent_grant import AgentGrant
+from src.application.services.mcp.grant_context import GrantContext
 from src.domain.security.value_object.agent_access_scope import (
     FolderAccess,
     HistoryScope,
@@ -15,7 +15,6 @@ from src.domain.security.value_object.agent_access_scope import (
     folder_scope_is_usable,
     is_folder_restricted,
 )
-from src.domain.security.value_object.agent_scope import AgentScope
 
 
 class TestCoerceFolderAccess:
@@ -63,27 +62,32 @@ class TestIsFolderRestricted:
         assert is_folder_restricted(FolderAccess.ALL, None) is False
 
 
-class TestAgentGrantFolderBinding:
-    def _grant(self, **kwargs) -> AgentGrant:
-        base = {
-            "id": "g1",
-            "user_id": 1,
-            "client_id": "c1",
-            "client_name": "Claude",
-            "scopes": (AgentScope.DOCUMENTS_READ,),
-        }
-        base.update(kwargs)
-        return AgentGrant(**base)
-
-    def test_defaults_are_unchanged_behaviour(self) -> None:
-        # A grant built without the new fields must behave exactly as it did
-        # before folder scoping existed: whole Drive, narrow history.
-        grant = self._grant()
-        assert grant.folder_access is FolderAccess.ALL
-        assert grant.folder_id is None
-        assert grant.history_scope is HistoryScope.AGENT
-        assert grant.is_folder_restricted() is False
+class TestGrantContextFolderBinding:
+    def test_an_unbound_context_is_restricted_and_unusable(self) -> None:
+        # Transform now stores only the folder/history half of a grant. A call
+        # that cannot load that binding must not fall back to whole-Drive: the
+        # deny-all context is FOLDER with no folder, which every tool refuses.
+        context = GrantContext.deny_all(grant_id="g1", user_id=1)
+        assert context.folder_access is FolderAccess.FOLDER
+        assert context.folder_id is None
+        assert context.is_folder_restricted() is True
+        assert context.folder_scope_is_usable() is False
 
     def test_a_bound_grant_reports_itself_restricted(self) -> None:
-        grant = self._grant(folder_access=FolderAccess.FOLDER, folder_id="folder-1")
-        assert grant.is_folder_restricted() is True
+        context = GrantContext.from_binding(
+            grant_id="g1",
+            user_id=1,
+            folder_access=FolderAccess.FOLDER,
+            folder_id="folder-1",
+        )
+        assert context.is_folder_restricted() is True
+        assert context.folder_scope_is_usable() is True
+
+    def test_a_whole_drive_binding_is_not_restricted(self) -> None:
+        context = GrantContext.from_binding(
+            grant_id="g1", user_id=1, folder_access="ALL", history_scope="ALL"
+        )
+        assert context.folder_access is FolderAccess.ALL
+        assert context.is_folder_restricted() is False
+        assert context.folder_scope_is_usable() is True
+        assert context.history_scope is HistoryScope.ALL

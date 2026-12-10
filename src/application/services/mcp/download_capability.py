@@ -1,4 +1,19 @@
-"""Short-lived, revocable browser capabilities for MCP conversion outputs."""
+"""Short-lived, revocable browser capabilities for MCP conversion outputs.
+
+Transform is a resource server: identity issues and owns the MCP access token,
+transform owns the folder/history binding. A capability is therefore bound to the
+**grant**, not to the token it was minted under:
+
+* its payload is ``{"kind", "grant_id", "job_id"|"file_id", "output_hash"}``, so a
+  token refresh neither kills a pending link nor extends one;
+* every redemption re-reads the grant as it is *now* (status and scopes from
+  identity, folder binding from transform) and refuses a paused, revoked or
+  narrowed grant, a target that moved outside a confined folder, or a target the
+  grant's user does not own.
+
+Failures are one answer — :class:`DownloadUnavailable` — so the link cannot be
+used as an oracle for grants, folders or job ids.
+"""
 
 import base64
 import hashlib
@@ -7,13 +22,11 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from src.application.services.mcp.access_service import hash_secret
 from src.domain.conversions.entities.conversion_job import ConversionJob
 from src.domain.conversions.policies.job_ownership import is_job_owner
 from src.domain.conversions.value_object.job_status import JobStatus
@@ -27,8 +40,9 @@ class DownloadUnavailable(Exception):
     """The capability or its underlying authorization is unavailable."""
 
 
-class _Repository(Protocol):
-    async def get_token(self, token_hash: str) -> Any: ...
+class _Grants(Protocol):
+    """The grant authority: identity's status/scopes joined with the binding."""
+
     async def get_grant(self, grant_id: str) -> Any: ...
 
 
@@ -66,15 +80,14 @@ class MCPDownloadCapabilities:
     """Authorize on issue and redemption; never put the OAuth token in the URL."""
 
     def __init__(
-        self, *, repository: _Repository, conversions: _Conversions, files: _Files,
+        self, *, grants: _Grants, conversions: _Conversions, files: _Files,
         folders: _Folders, secret: str, resource_url: str,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._repository = repository
+        self._grants = grants
         self._conversions = conversions
         self._files = files
         self._folders = folders
-        self._resource = resource_url
         parts = urlsplit(resource_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise ValueError("Invalid MCP resource URL")
@@ -84,18 +97,17 @@ class MCPDownloadCapabilities:
         self._fernet = Fernet(base64.urlsafe_b64encode(key))
         self._clock = clock
 
-    async def create_link(self, access_token: str, job_id: str) -> dict[str, Any]:
-        token_hash = hash_secret(access_token)
-        target = await self._authorize(token_hash, job_id=job_id)
+    async def create_link(self, grant_id: str, job_id: str) -> dict[str, Any]:
+        target = await self._authorize(grant_id, job_id=job_id)
         payload = json.dumps({
             "kind": "job",
-            "token_hash": token_hash,
+            "grant_id": target.grant_id,
             "job_id": target.job_id,
             "output_hash": hashlib.sha256(target.output_key.encode()).hexdigest(),
         }, separators=(",", ":")).encode()
         return self._link(payload)
 
-    async def create_file_link(self, access_token: str, file_id: str) -> dict[str, Any]:
+    async def create_file_link(self, grant_id: str, file_id: str) -> dict[str, Any]:
         """A short-lived download capability for one of the user's Drive files.
 
         Same shape and same rechecks as a conversion-output link, because the
@@ -104,11 +116,10 @@ class MCPDownloadCapabilities:
         an agent could hand a user a link for a completed conversion but not for
         the file that conversion started from.
         """
-        token_hash = hash_secret(access_token)
-        target = await self._authorize(token_hash, file_id=file_id)
+        target = await self._authorize(grant_id, file_id=file_id)
         payload = json.dumps({
             "kind": "file",
-            "token_hash": token_hash,
+            "grant_id": target.grant_id,
             "file_id": target.file_id,
             "output_hash": hashlib.sha256(target.output_key.encode()).hexdigest(),
         }, separators=(",", ":")).encode()
@@ -130,12 +141,12 @@ class MCPDownloadCapabilities:
                 current_time=int(self._clock()),
             )
             data = json.loads(raw)
-            token_hash = data["token_hash"]
+            grant_id = data["grant_id"]
             output_hash = data["output_hash"]
             kind = data.get("kind", "job")
             if not all(
                 isinstance(value, str) and value
-                for value in (token_hash, output_hash, kind)
+                for value in (grant_id, output_hash, kind)
             ):
                 raise ValueError("Invalid capability payload")
         except (InvalidToken, ValueError, UnicodeError, KeyError, TypeError):
@@ -144,41 +155,29 @@ class MCPDownloadCapabilities:
             file_id = data.get("file_id")
             if not isinstance(file_id, str) or not file_id:
                 raise DownloadUnavailable()
-            target = await self._authorize(token_hash, file_id=file_id)
+            target = await self._authorize(grant_id, file_id=file_id)
         else:
             job_id = data.get("job_id")
             if not isinstance(job_id, str) or not job_id:
                 raise DownloadUnavailable()
-            target = await self._authorize(token_hash, job_id=job_id)
+            target = await self._authorize(grant_id, job_id=job_id)
         actual = hashlib.sha256(target.output_key.encode()).hexdigest()
         if not hmac.compare_digest(actual, output_hash):
             raise DownloadUnavailable()
         return target
 
     async def _authorize(
-        self, token_hash: str, *, job_id: str | None = None, file_id: str | None = None
+        self, grant_id: str, *, job_id: str | None = None, file_id: str | None = None
     ) -> DownloadTarget:
-        record = await self._repository.get_token(token_hash)
-        now = datetime.fromtimestamp(self._clock(), UTC)
-        if record is None or record.kind != "ACCESS" or record.revoked_at is not None:
-            raise DownloadUnavailable()
-        expires = record.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        if expires <= now or (record.resource is not None and record.resource != self._resource):
-            raise DownloadUnavailable()
-        grant = await self._repository.get_grant(record.grant_id)
-        # The GRANT's scopes are the authority (matching ``load_access_token``).
-        # The token's frozen copy is not checked against it, because an edit on
-        # the Connected-apps screen must take effect immediately in both
-        # directions; what matters is that the grant still permits reading and
-        # that the token belongs to that grant's client and subject.
+        grant = await self._grants.get_grant(grant_id)
+        # The GRANT is the authority, read fresh on every issue and redemption:
+        # identity owns its status and scopes, transform owns the folder binding.
+        # A paused, revoked or narrowed grant therefore takes effect immediately,
+        # without this module storing a token of its own.
         if (
             grant is None
             or not grant.is_active()
             or not grant.covers(AgentScope.DOCUMENTS_READ)
-            or record.client_id != grant.client_id
-            or record.subject != str(grant.user_id)
         ):
             raise DownloadUnavailable()
 

@@ -46,7 +46,11 @@ for `/mcp` therefore cannot call account endpoints.
 - Folder/history policy is stored locally in `mcp_grant_folder_scope` and
   enforced in the toolbox. A `FOLDER` binding with no folder denies everything.
 - Transform-local upload/download capability tokens still use `SECRET_KEY`;
-  that secret no longer authenticates anyone.
+  that secret no longer authenticates anyone. A capability is bound to the
+  **grant**, not the access token, and every redemption re-reads both halves of
+  the grant (identity's `oauth_grants` row via the read-only projection, and the
+  local folder binding), so pausing, revoking or narrowing a connection stops a
+  link that is already in the user's hands.
 
 ## Account deletion
 

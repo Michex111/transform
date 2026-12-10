@@ -22,6 +22,12 @@ from src.infrastructure.redis.client import create_redis_client
 
 logger = logging.getLogger(__name__)
 
+#: The attachment upload endpoint. Keyed by its capability rather than the
+#: client IP: hosted code sandboxes share a small pool of egress addresses, so an
+#: IP bucket throttles unrelated users together, and a 429 mid-upload looks
+#: exactly like a broken link.
+_MCP_UPLOAD_PATH = "/api/v1/mcp/upload"
+
 
 def _jwt_bucket(token: str) -> str:
     """Rate-limit key for a bearer token.
@@ -186,6 +192,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     def _resolve_limit(self, request: Request) -> tuple[str, int]:
         """Determine the rate-limit key and window limit for a request."""
         client_ip = request.client.host if request.client else "unknown"
+
+        # The attachment upload endpoint is keyed by the CAPABILITY. Without one
+        # (a probe, or the page itself) it still gets its OWN bucket rather than
+        # the anonymous per-IP one, so a burst of link-less requests cannot
+        # consume the budget of ordinary anonymous API traffic.
+        if request.url.path == _MCP_UPLOAD_PATH:
+            capability = request.headers.get("x-transform-upload") or ""
+            if capability:
+                digest = hashlib.sha256(capability.encode("utf-8")).hexdigest()[:32]
+                return f"mcp-upload:{digest}", self._settings.MCP_UPLOAD_RATE_LIMIT
+            return f"ip:{client_ip}:mcp-upload", self._settings.MCP_UPLOAD_RATE_LIMIT
 
         # Per-API-key limits take priority over everything else. The gateway
         # introspects ``X-API-Key`` and injects the key id, so keying by id
