@@ -58,7 +58,7 @@ from src.presentation.schemas.workflow import (
     BatchItemResult,
     BatchStatusResponse,
 )
-from src.presentation.schemas.auth import (
+from src.presentation.schemas.history import (
     DeleteHistoryPreviewResponse,
     DeleteHistoryRangeResponse,
 )

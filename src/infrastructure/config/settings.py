@@ -48,6 +48,46 @@ class Settings(BaseSettings):
     # Environment: "development" | "production"
     ENVIRONMENT: str = "development"
 
+    # ------------------------------------------------------------------
+    # Identity (transform-identity)
+    # ------------------------------------------------------------------
+    # The API no longer signs or stores credentials. It verifies RS256 access
+    # tokens locally through the identity JWKS, and trusts gateway-attested
+    # API-key headers only when the shared secret matches.
+    IDENTITY_ISSUER: str = "http://localhost:8100"
+    # The audience the REST API accepts. Kept separate from the MCP audience: an
+    # agent token minted for the MCP resource must not authenticate to account
+    # endpoints just because it is valid for this deployment.
+    IDENTITY_API_AUDIENCE: str = "transform-api"
+    # Fallback list used only when `IDENTITY_API_AUDIENCE` is blank (tests and
+    # very old deployments).
+    IDENTITY_AUDIENCES: list[str] = ["transform-api"]
+    IDENTITY_JWKS_URL: str | None = None
+    IDENTITY_INTROSPECTION_URL: str | None = None
+    IDENTITY_INTROSPECTION_CLIENT_ID: str | None = None
+    IDENTITY_INTROSPECTION_CLIENT_SECRET: SecretStr | None = None
+    # The audience accepted for MCP bearer tokens; blank means the MCP resource
+    # URL, which identity uses as the RFC 8707 resource indicator.
+    IDENTITY_MCP_AUDIENCE: str | None = None
+    # Written by the perimeter gateway as `X-Gateway-Auth` after a successful
+    # introspection. Never trust `X-Auth-*` without it.
+    GATEWAY_SHARED_SECRET: SecretStr | None = None
+    # Protects `/internal/*`: transform's purge/folder endpoints and identity's
+    # grant-status callbacks.
+    INTERNAL_TOKEN: SecretStr | None = None
+    TRANSFORM_INTERNAL_BASE_URL: str = "http://localhost:8000"
+    # Where transform reaches identity's `/internal/*` endpoints. The gateway
+    # denies `/internal/` on the public issuer, so a distinct URL is required
+    # whenever a gateway is in front.
+    IDENTITY_INTERNAL_BASE_URL: str | None = None
+    # Cutover only: accepts old HS256 access tokens until the timestamp passes.
+    LEGACY_HS256_SECRET: SecretStr | None = None
+    LEGACY_HS256_EXPIRES_AT: str | None = None
+
+    # Keys the transform-local MCP upload/download capability tokens. It is NOT
+    # an authentication secret any more: access tokens are signed by
+    # transform-identity, and this process only verifies them. Rotating it
+    # invalidates outstanding capabilities, not sessions.
     SECRET_KEY: SecretStr
     # Symmetric only, deliberately. `jwt_provider` both SIGNS and VERIFIES with
     # SECRET_KEY, so an asymmetric algorithm could not work at all, and the
@@ -750,7 +790,10 @@ class Settings(BaseSettings):
     CREDIT_DISCOUNT_PRO_PLUS: float = 0.6  # 40% off
     CREDIT_DISCOUNT_ENTERPRISE: float = 0.5  # 50% off
 
-    model_config = SettingsConfigDict(env_file=".env")
+    # ``extra="ignore"`` is deliberate during the cutover: deployments still
+    # carry the retired auth/email/SMS variables, and a stale variable must not
+    # prevent the API from booting after the owning service moved them.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # Secrets that must never be used outside local development.
     _INSECURE_SECRETS = {
@@ -887,18 +930,12 @@ class Settings(BaseSettings):
         return "http://localhost:8000/mcp"
 
     def mcp_issuer_url(self) -> str:
-        """OAuth issuer identifier. Equal to the MCP resource URL by design."""
-        return self.mcp_resource_url()
+        """OAuth issuer identifier: the external identity service."""
+        return self.IDENTITY_ISSUER.rstrip("/")
 
     def mcp_consent_url(self) -> str:
-        """Absolute SPA URL of the consent screen the browser is sent to.
-
-        The SPA (not the API) renders consent because the signed-in session
-        lives in the SPA's storage as a bearer token; a top-level navigation to
-        the API could not carry it. The API stays authoritative: the page only
-        relays the approval back, and every value is re-validated server-side.
-        """
-        return f"{self.APP_BASE_URL.rstrip('/')}{self.MCP_CONSENT_PATH}"
+        """Absolute identity consent URL for the browser authorization flow."""
+        return f"{self.IDENTITY_ISSUER.rstrip('/')}/consent"
 
     def _validate_mcp(self, environment: str) -> None:
         """Check the MCP configuration, hard-failing only on unsafe choices.
@@ -1077,7 +1114,51 @@ class Settings(BaseSettings):
                 "window issues multipart URLs that are dead on arrival."
             )
 
+    def identity_mcp_audience(self) -> str:
+        """The single audience accepted for MCP bearer tokens."""
+        configured = (self.IDENTITY_MCP_AUDIENCE or "").strip()
+        return configured or self.mcp_resource_url()
+
+    def _validate_identity(self, environment: str) -> None:
+        """Guard the identity client configuration."""
+        if not self.IDENTITY_ISSUER.strip():
+            raise RuntimeError("IDENTITY_ISSUER must not be blank.")
+        client_id = (self.IDENTITY_INTROSPECTION_CLIENT_ID or "").strip()
+        client_secret = (
+            self.IDENTITY_INTROSPECTION_CLIENT_SECRET.get_secret_value().strip()
+            if self.IDENTITY_INTROSPECTION_CLIENT_SECRET is not None
+            else ""
+        )
+        if bool(client_id) != bool(client_secret):
+            raise RuntimeError(
+                "IDENTITY_INTROSPECTION_CLIENT_ID and "
+                "IDENTITY_INTROSPECTION_CLIENT_SECRET must be set together."
+            )
+        if not self.INTERNAL_TOKEN or not self.INTERNAL_TOKEN.get_secret_value().strip():
+            logger.warning(
+                "INTERNAL_TOKEN is not set; internal endpoints (account purge) "
+                "will refuse requests until it is configured."
+            )
+        if environment == "production" and not self.GATEWAY_SHARED_SECRET:
+            logger.warning(
+                "GATEWAY_SHARED_SECRET is not set; gateway-attested API-key "
+                "headers will be ignored and only bearer JWTs will authenticate."
+            )
+        if self.LEGACY_HS256_SECRET is not None:
+            if environment == "production" and not (self.LEGACY_HS256_EXPIRES_AT or "").strip():
+                raise RuntimeError(
+                    "LEGACY_HS256_SECRET requires LEGACY_HS256_EXPIRES_AT in "
+                    "production, so the symmetric-token compatibility window "
+                    "cannot become permanent."
+                )
+            logger.warning(
+                "LEGACY_HS256_SECRET is set: legacy HS256 access tokens are "
+                "accepted until %s.",
+                self.LEGACY_HS256_EXPIRES_AT or "the process restarts",
+            )
+
     def validate_settings(self) -> None:
+        self._validate_identity(self.ENVIRONMENT)
         """Fail fast at startup when the configuration is unsafe for production.
 
         Named ``validate_settings`` and NOT ``validate``: ``BaseSettings`` has a

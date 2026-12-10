@@ -49,7 +49,9 @@ setup is needed for development.
 - **Database**: PostgreSQL 15 with SQLAlchemy 2.0 (async)
 - **Queue/Events**: Redis Streams with consumer groups
 - **Storage**: S3-compatible (Minio local, Backblaze B2/AWS S3 production)
-- **Auth**: JWT (access + refresh tokens), API keys, bcrypt passwords
+- **Auth**: `transform-identity` (OIDC/OAuth 2.1) — the API verifies RS256 access
+  tokens locally via JWKS and trusts gateway-attested API keys. It does not
+  store users, passwords, or API keys.
 - **Payments**: Stripe (subscriptions, credit purchases)
 - **Workers**: Async Python workers with retry and backoff
 
@@ -238,12 +240,12 @@ Full OpenAPI documentation is available at `/docs` when the server is running.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/users/register` | Register new user (unverified) and email a verification link |
-| POST | `/api/users/verify-email` | Consume a verification token and activate the account |
-| POST | `/api/users/resend-verification` | Email a fresh verification link (always `202`) |
-| POST | `/api/users/token` | Login (get JWT + refresh token); `403 EMAIL_NOT_VERIFIED` while unverified |
-| POST | `/api/users/refresh` | Exchange refresh token for a new access token |
-| GET | `/api/users/me` | Get current user |
+| POST | `/api/users/register` | **Served by `transform-identity`** (see `docs/identity-split.md`) |
+| POST | `/api/users/verify-email` | **Served by `transform-identity`** |
+| POST | `/api/users/resend-verification` | **Served by `transform-identity`** |
+| POST | `/api/users/token` | **Served by `transform-identity`** (RS256 token) |
+| POST | `/api/users/refresh` | **Served by `transform-identity`** (rotating refresh) |
+| GET | `/api/users/me` | **Served by `transform-identity`** |
 | GET | `/api/conversions/supported` | List supported conversions |
 | POST | `/api/conversions/jobs` | Submit conversion job (returns upload URL) |
 | GET | `/api/conversions/jobs/{id}` | Get job status |

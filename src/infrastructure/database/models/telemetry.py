@@ -66,9 +66,10 @@ class ApiRequestEventModel(Base):
     #: Nullable because a request authenticated with the SPA's session JWT has
     #: no key. SET NULL (rather than CASCADE) on key deletion: removing a key
     #: must not erase the history of what it did.
-    api_key_id: Mapped[str | None] = mapped_column(
-        String(64), ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True
-    )
+    # No FK: ``api_keys`` is owned by transform-identity. The delete behaviour
+    # (SET NULL) still exists in the database; modelling it here would make this
+    # service depend on a table it must not write.
+    api_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     request_id: Mapped[str] = mapped_column(String(80), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)

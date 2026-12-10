@@ -30,7 +30,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
-from src.application.exceptions.mcp_exceptions import MCPAccessError
 from src.application.ports.api_telemetry_port import (
     ApiLogFilters,
     McpActivityFilters,
@@ -42,7 +41,6 @@ from src.application.services.developer.api_telemetry_service import (
     ResolvedRange,
     resolve_range,
 )
-from src.application.services.mcp.access_service import MCPAccessService
 from src.application.services.mcp.activity_service import (
     McpActivityService,
     McpConnectionView,
@@ -54,12 +52,13 @@ from src.domain.security.value_object.agent_scope import (
 )
 from src.domain.telemetry.value_object.request_metrics import METRIC_META, ApiMetric
 from src.infrastructure.adapters.repository.sql_api_telemetry_repo import SQLTelemetryRepository
+from src.infrastructure.auth.identity import IdentityInternalError, set_grant_status
+from src.infrastructure.logging.audit import log_connection_control
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.database.session import get_session_factory
 from src.presentation.api.dependencies.auth_dependencies import CurrentUser
 from src.presentation.api.dependencies.service_dependencies import (
     get_api_telemetry_service,
-    get_mcp_access_service,
     get_mcp_activity_service,
 )
 from src.presentation.schemas.developer import (
@@ -84,7 +83,6 @@ router = APIRouter(prefix="/api/v1/developer", tags=["developer"])
 
 TelemetryService = Annotated[ApiTelemetryService, Depends(get_api_telemetry_service)]
 McpActivity = Annotated[McpActivityService, Depends(get_mcp_activity_service)]
-McpAccess = Annotated[MCPAccessService, Depends(get_mcp_access_service)]
 
 #: Human sentences for a status code. This is a *derived* description of the
 #: status, not a recorded response body — the API records none, and saying so is
@@ -552,7 +550,7 @@ def _connection_response(view: McpConnectionView) -> McpConnectionResponse:
         id=view.id,
         client_id=view.client_id,
         client_name=view.client_name,
-        status=view.status.value,
+        status=view.status,
         scopes=[scope.value for scope in view.scopes],
         permissions=[
             McpPermissionResponse(
@@ -686,26 +684,32 @@ async def _set_connection_status(
     action: str,
     connection_id: str,
     current_user: CurrentUser,
-    access: MCPAccessService,
     activity: McpActivityService,
 ) -> McpControlResponse:
     account_id = current_user.id
+    target_status = {"pause": "PAUSED", "resume": "ACTIVE", "revoke": "REVOKED"}[action]
     try:
-        if action == "pause":
-            grant = await access.pause_connection(account_id, connection_id)
-        elif action == "resume":
-            grant = await access.resume_connection(account_id, connection_id)
-        else:
-            grant = await access.revoke_connection(account_id, connection_id)
-    except MCPAccessError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.description) from exc
-
-    if grant is None:
+        updated = await set_grant_status(connection_id, account_id, target_status)
+    except IdentityInternalError as exc:
+        log_connection_control(
+            action, str(account_id), connection_id, success=False
+        )
+        logger.warning("Identity grant control failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "IDENTITY_UNAVAILABLE",
+                "message": "Connection management is temporarily unavailable.",
+            },
+        ) from exc
+    if updated is None:
+        log_connection_control(action, str(account_id), connection_id, success=False)
         # Not found and not-owned are the same answer, on purpose: a distinct
         # 403 would confirm that somebody else's grant id exists.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
+    log_connection_control(action, str(account_id), connection_id, success=True)
 
-    connection = await _connection_after(activity, account_id, grant.id)
+    connection = await _connection_after(activity, account_id, connection_id)
     if connection is None:  # pragma: no cover - the grant was just written
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -723,29 +727,26 @@ async def _set_connection_status(
 async def pause_mcp_connection(
     connection_id: str,
     current_user: CurrentUser,
-    access: McpAccess,
     activity: McpActivity,
 ) -> McpControlResponse:
     """Suspend a connection. Effective on the agent's next request."""
-    return await _set_connection_status("pause", connection_id, current_user, access, activity)
+    return await _set_connection_status("pause", connection_id, current_user, activity)
 
 
 @router.post("/mcp/connections/{connection_id}/resume", response_model=McpControlResponse)
 async def resume_mcp_connection(
     connection_id: str,
     current_user: CurrentUser,
-    access: McpAccess,
     activity: McpActivity,
 ) -> McpControlResponse:
     """Undo a pause, restoring exactly the previously granted permissions."""
-    return await _set_connection_status("resume", connection_id, current_user, access, activity)
+    return await _set_connection_status("resume", connection_id, current_user, activity)
 
 
 @router.post("/mcp/connections/{connection_id}/revoke", response_model=McpControlResponse)
 async def revoke_mcp_connection(
     connection_id: str,
     current_user: CurrentUser,
-    access: McpAccess,
     activity: McpActivity,
 ) -> McpControlResponse:
     """Withdraw consent and destroy the connection's credentials.
@@ -754,4 +755,4 @@ async def revoke_mcp_connection(
     revoked, so nothing issued earlier can be revived by flipping the state
     back. Regaining access requires a fresh OAuth consent.
     """
-    return await _set_connection_status("revoke", connection_id, current_user, access, activity)
+    return await _set_connection_status("revoke", connection_id, current_user, activity)

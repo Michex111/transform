@@ -25,10 +25,17 @@ from src.application.ports.api_telemetry_port import (
     McpActivityPage,
     TelemetryRepositoryPort,
 )
-from src.application.ports.mcp_oauth_port import MCPRepositoryPort
 from src.application.services.developer.api_telemetry_service import ResolvedRange
-from src.domain.security.enitities.agent_grant import AgentGrantStatus
 from src.domain.security.value_object.agent_scope import AgentScope
+
+from typing import Protocol
+
+from src.infrastructure.adapters.repository.sql_oauth_grant_read_repo import GrantView
+
+
+class GrantReadPort(Protocol):
+    async def list_grants(self, user_id: int) -> list[GrantView]: ...
+    async def get_grant(self, grant_id: str) -> GrantView | None: ...
 
 
 @dataclass
@@ -40,7 +47,7 @@ class McpConnectionView:
     #: Display name supplied by the third-party app at registration. Untrusted
     #: text — rendered as text, never as markup.
     client_name: str
-    status: AgentGrantStatus
+    status: str
     scopes: tuple[AgentScope, ...]
     created_at: datetime | None = None
     last_seen_at: datetime | None = None
@@ -57,15 +64,15 @@ class McpConnectionView:
 
     @property
     def is_paused(self) -> bool:
-        return self.status is AgentGrantStatus.PAUSED
+        return self.status == "PAUSED"
 
     @property
     def is_revoked(self) -> bool:
-        return self.status is AgentGrantStatus.REVOKED
+        return self.status == "REVOKED"
 
     @property
     def is_active(self) -> bool:
-        return self.status is AgentGrantStatus.ACTIVE
+        return self.status == "ACTIVE"
 
 
 @dataclass
@@ -90,7 +97,7 @@ class McpActivityService:
     def __init__(
         self,
         *,
-        mcp_repository: MCPRepositoryPort,
+        mcp_repository: GrantReadPort,
         telemetry_repository: TelemetryRepositoryPort,
     ) -> None:
         self._mcp = mcp_repository
@@ -112,6 +119,7 @@ class McpActivityService:
         last_by_grant = await self._telemetry.last_invocation_times(account_id, grant_ids)
 
         views: list[McpConnectionView] = []
+        known_scopes = {scope.value for scope in AgentScope}
         for grant in grants:
             totals = totals_by_grant.get(grant.id, InvocationTotals())
             views.append(
@@ -120,7 +128,9 @@ class McpActivityService:
                     client_id=grant.client_id,
                     client_name=grant.client_name,
                     status=grant.status,
-                    scopes=grant.scopes,
+                    scopes=tuple(
+                        AgentScope(value) for value in grant.scopes if value in known_scopes
+                    ),
                     created_at=grant.created_at,
                     last_seen_at=grant.last_used_at,
                     paused_at=grant.paused_at,

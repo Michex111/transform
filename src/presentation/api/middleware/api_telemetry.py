@@ -10,12 +10,14 @@ auditable from this file alone.
 ## What is captured, and where attribution comes from
 
 The account and API key are read from **request state written by the
-authentication dependency**, not from a header. That dependency has already
-verified the credential to produce the ``CurrentUser``; re-deriving the owner
-here from something the caller sent would be an attribution forgery. A request
-that never authenticated (a 401, a 429 from the rate limiter) has no owner and
-is therefore **not recorded** — there is no account to attribute it to, and
-inventing one would put another user's traffic in someone's dashboard.
+authentication dependency** (``get_current_user``, which resolves a
+``transform_identity_client.Principal``), not from a header. That dependency has
+already verified the credential and published ``principal.id`` and
+``principal.raw_claims["key_id"]``; re-deriving the owner here from something
+the caller sent would be an attribution forgery. A request that never
+authenticated (a 401, a 429 from the rate limiter) has no owner and is therefore
+**not recorded** — there is no account to attribute it to, and inventing one
+would put another user's traffic in someone's dashboard.
 
 ## Exclusions, and why each is excluded
 

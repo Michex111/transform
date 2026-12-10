@@ -165,7 +165,7 @@ async def purchase_credits(
     # purchases attach to the same customer record.
     row = await subscription_repo.get_subscription_row(current_user.id)
     customer_id = row.stripe_customer_id if row else None
-    email = current_user.email
+    email = current_user.email or ""
 
     amount_usd = _price_for_amount(payload.amount)
     settings = get_settings()

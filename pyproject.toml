@@ -30,6 +30,11 @@ dependencies = [
     "pypdfium2>=5.13.0",
     "redis[hiredis]>=8.0.0",
     "sqlalchemy>=2.0.51",
+    # Identity verification (JWKS token verification + RFC 7662 introspection).
+    # Pinned to a commit: the library is the trust boundary for every
+    # authenticated request, so an unpinned ref would let a dependency change
+    # silently alter who is allowed in.
+    "transform-identity-client @ git+https://github.com/Michex111/transform-identity.git@3b7106c96b6cd9b51b8fc5f692b1f1d117d35002#subdirectory=packages/client",
     "stripe>=11.0.0",
     "structlog>=24.0.0",
 ]

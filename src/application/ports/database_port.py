@@ -2,7 +2,6 @@ from datetime import datetime
 from typing import Protocol, Optional
 from src.domain.conversions.entities.conversion_job import ConversionJob
 from src.domain.conversions.value_object.job_origin import JobOrigin
-from src.domain.security.enitities.api_key import APIKey
 
 class ConversionJobWriteRepositoryPort(Protocol):
     async def save_conversion_job(self, job_data: ConversionJob) -> None:
@@ -28,7 +27,6 @@ class ConversionJobRepositoryPort(ConversionJobWriteRepositoryPort, Protocol):
         limit: int,
         since: datetime | None = None,
         origin: JobOrigin | None = None,
-        grant_id: str | None = None,
     ) -> tuple[list[ConversionJob], int]:
         """Return the user's job history (newest first) plus the total count.
 
@@ -39,10 +37,6 @@ class ConversionJobRepositoryPort(ConversionJobWriteRepositoryPort, Protocol):
         returned. ``None`` (the default) means unfiltered, preserving the
         historical behaviour for every existing caller; the MCP history tool
         passes ``JobOrigin.MCP`` to answer "what did this agent convert?".
-
-        When ``grant_id`` is provided, only jobs started by that MCP connection
-        are returned — the narrower meaning the agent history tool's ``AGENT``
-        scope promises.
         """
         ...
 
@@ -116,32 +110,3 @@ class ConversionJobRepositoryPort(ConversionJobWriteRepositoryPort, Protocol):
         """
         ...
 
-class APIKeyRepositoryPort(Protocol):
-    """Repository interface for API keys."""
-    async def save(self, api_key: APIKey) -> None:
-        """Save an API key to the database."""
-        ...
-
-    async def get_by_id(self, api_key_id: str) -> Optional[APIKey]:
-        """Retrieve an API key from the database by its ID."""
-        ...
-
-    async def find_by_key(self, key_hash: str) -> Optional[APIKey]:
-        """Retrieve an API key from the database by its stored hash."""
-        ...
-
-    async def find_by_user(self, user_id: int) -> list[APIKey]:
-        """Retrieve all API keys associated with a specific user."""
-        ...
-
-    async def update(self, api_key: APIKey) -> None:
-        """Update an existing API key in the database."""
-        ...
-
-    async def touch_last_used(self, api_key_id: str) -> None:
-        """Record usage time for an API key."""
-        ...
-
-    async def delete(self, api_key_id: str) -> bool:
-        """Delete an API key from the database by its ID."""
-        ...

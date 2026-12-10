@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -1909,6 +1909,7 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "stripe" },
     { name = "structlog" },
+    { name = "transform-identity-client" },
 ]
 
 [package.dev-dependencies]
@@ -1944,6 +1945,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.0.51" },
     { name = "stripe", specifier = ">=11.0.0" },
     { name = "structlog", specifier = ">=24.0.0" },
+    { name = "transform-identity-client", git = "https://github.com/Michex111/transform-identity.git?subdirectory=packages%2Fclient&rev=3b7106c96b6cd9b51b8fc5f692b1f1d117d35002" },
 ]
 
 [package.metadata.requires-dev]
@@ -1954,6 +1956,17 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.25.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
     { name = "requests", specifier = ">=2.34.2" },
+]
+
+[[package]]
+name = "transform-identity-client"
+version = "0.1.0"
+source = { git = "https://github.com/Michex111/transform-identity.git?subdirectory=packages%2Fclient&rev=3b7106c96b6cd9b51b8fc5f692b1f1d117d35002#3b7106c96b6cd9b51b8fc5f692b1f1d117d35002" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "pyjwt", extra = ["crypto"] },
 ]
 
 [[package]]

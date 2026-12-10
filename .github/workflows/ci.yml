@@ -52,7 +52,6 @@ jobs:
         # These are placeholder values for CI only. The test suite never talks
         # to a real Postgres/Redis/S3 instance; it uses fakes and aiosqlite.
         env:
-          SECRET_KEY: ci-secret-key-ci-secret-key-ci-secret-key
           DATABASE_URL: postgresql+asyncpg://ci:ci@localhost:5432/ci
           REDIS_URL: redis://localhost:6379/0
           BACKBLAZE_ENDPOINT: https://s3.example.invalid
@@ -60,6 +59,12 @@ jobs:
           BACKBLAZE_SECRET_KEY: ci-secret-key
           BASE_TARGET_KEY: output/
           ENCRYPTION_MASTER_KEY: _CSwMykTxf4UE59LhJ5JDPvGi_dHBEBQqPbwPP2Agew=
+          IDENTITY_ISSUER: http://identity:8100
+          IDENTITY_AUDIENCES: '["transform-api","transform-mcp"]'
+          IDENTITY_INTROSPECTION_CLIENT_ID: transform-api
+          IDENTITY_INTROSPECTION_CLIENT_SECRET: ci-introspection-secret
+          GATEWAY_SHARED_SECRET: ci-gateway-secret
+          INTERNAL_TOKEN: ci-internal-token
         run: uv run pytest -q
 
   frontend:

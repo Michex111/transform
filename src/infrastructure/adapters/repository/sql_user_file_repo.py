@@ -7,6 +7,7 @@ from datetime import datetime, UTC
 from typing import Any
 
 from sqlalchemy import SQLColumnExpression, Select, delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.services.files.listing import (
@@ -17,7 +18,8 @@ from src.application.services.files.listing import (
 )
 from src.infrastructure.adapters.repository.like_escape import escape_like
 from src.infrastructure.adapters.storage.sanitize import normalize_extension
-from src.infrastructure.database.models import UserFileModel, UserModel
+from src.infrastructure.database.models import UserFileModel
+from src.infrastructure.database.models.user_quota import UserQuotaModel
 
 #: The column behind each sort key. Exhaustive by construction: the dict is keyed
 #: by the enum, so adding a ``FileSortKey`` without a column is a type error here
@@ -427,12 +429,15 @@ class SQLUserFileRepository:
         return int(result.scalar_one())  # pyrefly: ignore[unnecessary-type-conversion]
 
     async def lock_user_for_update(self, user_id: int) -> None:
-        """Take a row lock on the user, serialising storage commits for them.
+        """Take a row lock on the transform-owned quota row for a user.
 
-        The lock is on the ``users`` row rather than on ``user_files`` because
-        the aggregate being protected is "this user's total storage": there is
-        no single file row to lock *before* the new row exists, and locking the
-        whole table would serialise unrelated users.
+        The lock is on ``user_quota`` rather than ``users`` because ``users`` is
+        owned by ``transform-identity`` (and lives in the shared database);
+        transform migrations must not depend on — or lock — identity's rows.
+        The row is created on first use so a user who predates this table still
+        gets a lock anchor. The unique primary key makes a concurrent create
+        safe: the loser of the race rolls back its savepoint and locks the
+        winner's row.
 
         It lives on this repository because this repository owns
         ``get_user_storage_used`` — the number the quota check reads — and the
@@ -444,9 +449,24 @@ class SQLUserFileRepository:
         test suite exercises the same code path without the lock. PostgreSQL
         honours it.
         """
-        await self._session.execute(
-            select(UserModel.id).where(UserModel.id == user_id).with_for_update()
+        quota_row = select(UserQuotaModel.user_id).where(
+            UserQuotaModel.user_id == user_id
         )
+        existing = (await self._session.execute(quota_row.with_for_update())).first()
+        if existing is not None:
+            return
+
+        try:
+            async with self._session.begin_nested():
+                self._session.add(UserQuotaModel(user_id=user_id))
+                await self._session.flush()
+        except IntegrityError:
+            # Another transaction created the row between our SELECT and INSERT.
+            # The savepoint rollback keeps the outer transaction usable; the
+            # second SELECT below takes the lock on the existing row.
+            pass
+
+        await self._session.execute(quota_row.with_for_update())
 
     async def get_storage_breakdown_by_extension(
         self, user_id: int

@@ -32,10 +32,12 @@ from sqlalchemy import (
     Integer,
     case,
     cast,
+    column,
     delete,
     func,
     or_,
     select,
+    table,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,11 +58,16 @@ from src.domain.telemetry.value_object.request_metrics import (
     percentile,
 )
 from src.infrastructure.database.models import (
-    APIKeyModel,
     ApiRequestEventModel,
-    MCPAgentGrantModel,
     McpToolInvocationModel,
 )
+
+# Read-only projections over identity-owned tables. Telemetry only needs the
+# display name; importing an ORM model would claim write ownership identity no
+# longer grants us, and the lightweight table keeps the join working across the
+# mcp_agent_grants -> oauth_grants rename.
+_API_KEYS = table("api_keys", column("id"), column("name"))
+_OAUTH_GRANTS = table("oauth_grants", column("id"), column("client_name"))
 
 
 def _encode_cursor(timestamp: datetime, row_id: str) -> str:
@@ -372,8 +379,8 @@ class SQLTelemetryRepository:
 
         # One extra row to learn whether another page exists, without a COUNT.
         query = (
-            select(ApiRequestEventModel, APIKeyModel.name)
-            .join(APIKeyModel, APIKeyModel.id == ApiRequestEventModel.api_key_id, isouter=True)
+            select(ApiRequestEventModel, _API_KEYS.c.name)
+            .join(_API_KEYS, _API_KEYS.c.id == ApiRequestEventModel.api_key_id, isouter=True)
             .where(*conditions)
             .order_by(ApiRequestEventModel.created_at.desc(), ApiRequestEventModel.id.desc())
             .limit(limit + 1)
@@ -394,8 +401,8 @@ class SQLTelemetryRepository:
 
     async def get_event(self, account_id: int, event_id: str) -> ApiRequestEvent | None:
         result = await self._session.execute(
-            select(ApiRequestEventModel, APIKeyModel.name)
-            .join(APIKeyModel, APIKeyModel.id == ApiRequestEventModel.api_key_id, isouter=True)
+            select(ApiRequestEventModel, _API_KEYS.c.name)
+            .join(_API_KEYS, _API_KEYS.c.id == ApiRequestEventModel.api_key_id, isouter=True)
             .where(
                 ApiRequestEventModel.account_id == account_id,
                 ApiRequestEventModel.id == event_id,
@@ -465,10 +472,10 @@ class SQLTelemetryRepository:
         # identity (grant/client ids), and the human-readable name is resolved
         # here so a renamed or removed grant cannot leave a nameless row.
         query = (
-            select(McpToolInvocationModel, MCPAgentGrantModel.client_name)
+            select(McpToolInvocationModel, _OAUTH_GRANTS.c.client_name)
             .join(
-                MCPAgentGrantModel,
-                MCPAgentGrantModel.id == McpToolInvocationModel.grant_id,
+                _OAUTH_GRANTS,
+                _OAUTH_GRANTS.c.id == McpToolInvocationModel.grant_id,
                 isouter=True,
             )
             .where(*conditions)

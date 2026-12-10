@@ -6,7 +6,6 @@ from fastapi import Depends
 from minio import Minio
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.application.services.developer.api_key_service import APIKeyService
 from src.application.services.assistant.service import AssistantService
 from src.application.services.assistant.tools import AssistantToolBox
 from src.application.services.conversions.service import ConversionService
@@ -23,18 +22,13 @@ from src.application.ports.assistant_account_port import AssistantAccountPort
 from src.application.ports.assistant_model_port import AssistantModelResolver
 from src.application.ports.assistant_repository_port import AssistantQuotaPort
 from src.application.ports.document_text_port import DocumentTextExtractorPort
-from src.application.ports.email_port import EmailPort
-from src.application.ports.sms_port import SmsPort
 from src.infrastructure.adapters.ai.redis_quota import RedisAssistantQuota
 from src.infrastructure.adapters.ai.registry import AssistantModelRegistry
 from src.infrastructure.adapters.cache.redis_session_adapter import RedisSessionAdapter
 from src.infrastructure.adapters.documents.text_extractor import DocumentTextExtractor
-from src.infrastructure.adapters.email import build_email_sender
-from src.infrastructure.adapters.sms import build_sms_sender
 from src.infrastructure.adapters.payment.stripe_service import StripeService
 from src.infrastructure.adapters.queues.redis_stream_job_queue import JobStream
 from src.infrastructure.adapters.queues.redis_stream_status_queue import JobEventSubscriber
-from src.infrastructure.adapters.repository.sql_api_key_repo import SQLAPIKeyRepository
 from src.infrastructure.adapters.repository.sql_api_telemetry_repo import SQLTelemetryRepository
 from src.infrastructure.adapters.repository.sql_assistant_account_adapter import (
     SQLAssistantAccountAdapter,
@@ -43,6 +37,9 @@ from src.infrastructure.adapters.repository.sql_conversation_repo import SQLConv
 from src.infrastructure.adapters.repository.sql_conversion_job_repo import SQLConversionJobRepository
 from src.infrastructure.adapters.repository.sql_credit_repo import SQLCreditRepository
 from src.infrastructure.adapters.repository.sql_mcp_repo import SQLMCPRepository
+from src.infrastructure.adapters.repository.sql_oauth_grant_read_repo import (
+    SQLOAuthGrantReadRepository,
+)
 from src.infrastructure.adapters.repository.sql_saved_workflow_repo import (
     SQLSavedWorkflowRepository,
 )
@@ -113,12 +110,6 @@ def get_user_folder_repository(
     return SQLUserFolderRepository(session=db)
 
 
-def get_api_key_repository(
-    db: Annotated[AsyncSession, Depends(get_db_session)],
-) -> SQLAPIKeyRepository:
-    return SQLAPIKeyRepository(session=db)
-
-
 def get_subscription_repository(
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> SQLSubscriptionRepository:
@@ -147,44 +138,12 @@ def get_credit_repository(
     return SQLCreditRepository(session=db)
 
 
-def get_api_key_service(
-    repository: Annotated[SQLAPIKeyRepository, Depends(get_api_key_repository)],
-) -> APIKeyService:
-    return APIKeyService(repository=repository)
-
-
 @lru_cache
 def get_stripe_service() -> StripeService:
     # One client (and therefore one Stripe HTTP pool) per process instead of a
     # fresh StripeClient per request. StripeService builds its StripeClient
     # lazily and is stateless otherwise, so sharing it is safe.
     return StripeService()
-
-
-@lru_cache
-def get_email_sender() -> EmailPort:
-    """The process-wide transactional email transport.
-
-    Cached so the transport (and, for the Resend adapter, its connection pool
-    configuration) is built once rather than per request. The transport is
-    stateless between sends, so sharing it across requests is safe.
-
-    Tests override this dependency with a capturing fake, which is how the
-    verification flow is asserted without a provider or network.
-    """
-    return build_email_sender(get_settings())
-
-
-@lru_cache
-def get_sms_sender() -> SmsPort:
-    """The process-wide transactional SMS transport.
-
-    Cached for the same reason as ``get_email_sender``: the transport is built
-    once and is stateless between sends. Tests override this dependency with a
-    capturing fake, which is how the phone-verification flow is asserted
-    without a provider or network.
-    """
-    return build_sms_sender(get_settings())
 
 
 def get_event_subscriber() -> JobEventSubscriber:
@@ -287,7 +246,7 @@ def get_file_service(
 def get_assistant_model_registry() -> AssistantModelResolver:
     """The process-wide assistant model registry (tier → cached ``LlmPort``).
 
-    Cached for the same reason as the email/SMS transports: each resolved port
+    Cached for the same reason as the other pooled transports: each resolved port
     is a pooled transport (an ``httpx.AsyncClient`` for the OpenAI adapter), and
     rebuilding one per request would throw away every keep-alive. Caching the
     registry itself (not just the adapters) keeps the one adapter-per-model map
@@ -381,7 +340,7 @@ def get_mcp_activity_service(
 ) -> McpActivityService:
     """MCP activity + connection management, on the request's session."""
     return McpActivityService(
-        mcp_repository=SQLMCPRepository(session=db),
+        mcp_repository=SQLOAuthGrantReadRepository(session=db),
         telemetry_repository=repository,
     )
 

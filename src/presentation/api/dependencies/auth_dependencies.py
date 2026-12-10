@@ -1,15 +1,45 @@
+"""Request authentication against ``transform-identity``.
+
+The API no longer owns users, passwords, tokens or API keys. A request is
+authenticated in this order:
+
+1. **Gateway attestation** — ``X-Auth-*`` headers are trusted only when
+   ``X-Gateway-Auth`` matches ``GATEWAY_SHARED_SECRET`` in constant time. The
+   gateway itself introspects API keys and injects the subject, key id and
+   scopes, so the API performs no key lookup here.
+2. **Bearer JWT** — verified locally against the identity JWKS (RS256). No
+   database read: ``sub`` is the user id and identity remains the authority on
+   whether the account exists.
+3. **Legacy HS256** — optional, only while ``LEGACY_HS256_SECRET`` is set for
+   the cutover window. Accepts the old ``type == "access"`` tokens so live
+   sessions drain without a hard sign-out.
+4. Otherwise **401**.
+
+The dependency returns the client library's
+:class:`~transform_identity_client.Principal`, which exposes ``.id`` — the
+numeric identity user id every route already used as ``current_user.id``.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Request, status
-from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy import select
+import jwt as pyjwt
+from fastapi import Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+from transform_identity_client import (
+    InvalidTokenError,
+    Principal,
+    gateway_principal,
+    normalize_scopes,
+)
 
-from src.application.services.developer.api_key_service import APIKeyService
 from src.domain.conversions.value_object.job_origin import JobOrigin
-from src.infrastructure.auth.jwt_provider import verify_access_token
-from src.infrastructure.adapters.repository.sql_api_key_repo import SQLAPIKeyRepository
-from src.infrastructure.database.models import UserModel
+from src.infrastructure.auth.identity import get_identity_verifier
+from src.infrastructure.config.settings import get_settings
 from src.infrastructure.database.session import get_db_session
 from src.infrastructure.logging.audit import (
     log_auth_failure,
@@ -21,143 +51,188 @@ from src.presentation.api.middleware.api_telemetry import (
     STATE_API_KEY_ID,
 )
 
+logger = logging.getLogger(__name__)
 
-oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl="/api/users/token",
-    auto_error=False,
-)
-
-
-def _record_telemetry_attribution(
-    request: Request, *, account_id: int, api_key_id: str | None
-) -> None:
-    """Publish the verified owner on the request for the telemetry middleware.
-
-    Written from **inside** the authentication dependency, so the value is by
-    construction the identity that was actually verified. The capture
-    middleware reads it after the response is produced; nothing a caller sends
-    can influence it, which is what makes API-key attribution trustworthy rather
-    than self-reported.
-    """
-    setattr(request.state, STATE_ACCOUNT_ID, account_id)
-    setattr(request.state, STATE_API_KEY_ID, api_key_id)
+#: Request-state key recording *how* the caller authenticated. The origin
+#: dependency reads it so job origin and authentication can never disagree.
+_STATE_AUTH_METHOD = "auth_method"
 
 
-async def _authenticate_jwt(token: str | None, db: AsyncSession, request: Request) -> UserModel:
-    """Resolve the JWT bearer token to an active user."""
-    if not token:
-        log_auth_failure("missing_token")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+def _secret(value: object) -> str | None:
+    """Return a stripped secret from a ``SecretStr`` or a plain value."""
+    if value is None:
+        return None
+    getter = getattr(value, "get_secret_value", None)
+    raw = getter() if callable(getter) else value
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    return trimmed or None
 
-    user_id = verify_access_token(token)
-    if user_id is None:
-        log_auth_failure("invalid_or_expired_token")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
+def _unauthorized(detail: str, challenge: str = "Bearer") -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": challenge},
+    )
+
+
+def _legacy_cutoff_expired(settings) -> bool:
+    """Whether the configured legacy-token window has closed."""
+    raw = (getattr(settings, "LEGACY_HS256_EXPIRES_AT", None) or "").strip()
+    if not raw:
+        return False
     try:
-        user_id_int = int(user_id)
+        cutoff = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        # An unparseable cutoff is a configuration error; fail closed.
+        logger.error("LEGACY_HS256_EXPIRES_AT is not a valid ISO timestamp: %r", raw)
+        return True
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=UTC)
+    return datetime.now(UTC) >= cutoff
+
+
+def _legacy_principal(
+    token: str, secret: str | None, *, settings
+) -> Principal | None:
+    """Verify an old HS256 access token, or return ``None``.
+
+    Only ``HS256`` and only the explicit ``type == "access"`` marker are
+    accepted, mirroring the deleted ``jwt_provider`` exactly. A refresh token
+    signed with the same key must not authenticate an API request. The
+    compatibility window is hard-bounded by ``LEGACY_HS256_EXPIRES_AT``.
+    """
+    if not secret or _legacy_cutoff_expired(settings):
+        return None
+    try:
+        claims = pyjwt.decode(
+            token,
+            secret,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub"]},
+        )
+    except pyjwt.InvalidTokenError:
+        return None
+    if claims.get("type") != "access":
+        return None
+    raw_subject = claims.get("sub")
+    if isinstance(raw_subject, bool) or not isinstance(raw_subject, (str, int)):
+        return None
+    try:
+        subject = int(raw_subject)
     except (TypeError, ValueError):
-        log_auth_failure("malformed_token_subject")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        return None
+    if subject <= 0:
+        return None
 
-    result = await db.execute(select(UserModel).where(UserModel.id == user_id_int))
-    user = result.scalars().first()
-
-    if user is None or not user.is_active:
-        log_auth_failure("inactive_or_missing_user", user_id=user_id)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or inactive user",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    set_audit_context(correlation_id=getattr(user, "id", None) and str(user.id), actor=str(user.id))
-    log_auth_success(user_id=user_id, method="jwt")
-    _record_telemetry_attribution(request, account_id=user.id, api_key_id=None)
-    return user
+    raw_scope = claims.get("scope", claims.get("scopes"))
+    return Principal(
+        id=subject,
+        username=claims.get("username") if isinstance(claims.get("username"), str) else None,
+        email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+        scopes=frozenset(normalize_scopes(raw_scope)),
+        method="jwt",
+        raw_claims=dict(claims),
+    )
 
 
-async def _authenticate_api_key(
-    api_key_header: str, db: AsyncSession, request: Request
-) -> UserModel:
-    """Resolve an X-API-Key header to the owning active user."""
-    service = APIKeyService(SQLAPIKeyRepository(db))
-    api_key = await service.authenticate(api_key_header)
-    if api_key is None:
-        log_auth_failure("invalid_or_expired_api_key")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired API key",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    user = await db.get(UserModel, int(api_key.user_id))
-    if user is None or not user.is_active:
-        log_auth_failure("inactive_or_missing_user", user_id=api_key.user_id)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or inactive user",
-            headers={"WWW-Authenticate": "ApiKey"},
-        )
-    set_audit_context(correlation_id=str(user.id), actor=str(user.id))
-    log_auth_success(user_id=api_key.user_id, method="api_key")
-    _record_telemetry_attribution(request, account_id=user.id, api_key_id=api_key.id)
-    return user
+def _publish_attribution(request: Request, principal: Principal) -> Principal:
+    """Record the verified caller for telemetry, audit and job-origin tracking.
+
+    Written from inside the authentication dependency, so the value is by
+    construction the identity that was actually verified; nothing the caller
+    sent can influence it.
+    """
+    key_id = principal.raw_claims.get("key_id")
+    api_key_id = str(key_id) if key_id is not None and str(key_id) else None
+
+    set_audit_context(correlation_id=str(principal.id), actor=str(principal.id))
+    log_auth_success(user_id=str(principal.id), method=principal.method)
+
+    setattr(request.state, STATE_ACCOUNT_ID, principal.id)
+    setattr(request.state, STATE_API_KEY_ID, api_key_id)
+    setattr(request.state, _STATE_AUTH_METHOD, principal.method)
+    return principal
 
 
 async def get_current_user(
     request: Request,
-    token: Annotated[str | None, Depends(oauth2_scheme)],
-    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-    db: Annotated[AsyncSession | None, Depends(get_db_session)] = None,
-) -> UserModel:
-    """Authenticate via JWT bearer token or X-API-Key header.
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Principal:
+    """Resolve the request's identity, or raise 401.
 
-    ``request`` is required (not defaulted) and comes first: FastAPI injects the
-    connection, and a bare parameter cannot follow a defaulted one. It is used
-    only to publish attribution for the telemetry middleware.
+    ``db`` is injected for parity with the rest of the request graph (and so a
+    future identity-side freshness check has a session); no query is made here —
+    the identity service is the authority on accounts.
     """
-    if db is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Database session unavailable",
+    settings = get_settings()
+
+    # 1. Gateway-attested API key. Any present gateway header is an
+    #    authentication attempt: a bad assertion is a 401 and never falls
+    #    through to a bearer token.
+    try:
+        # pyrefly resolves two starlette Request copies in this venv; the
+        # runtime object is the same class fastapi injects.
+        attested = gateway_principal(
+            request,  # pyrefly: ignore[bad-argument-type]
+            _secret(settings.GATEWAY_SHARED_SECRET),
         )
-    if x_api_key:
-        return await _authenticate_api_key(x_api_key, db, request)
-    return await _authenticate_jwt(token, db, request)
+    except InvalidTokenError as exc:
+        log_auth_failure("invalid_gateway_assertion")
+        raise _unauthorized("Invalid or expired API key", "ApiKey") from exc
+    if attested is not None:
+        return _publish_attribution(request, attested)
+
+    # 2. Bearer JWT.
+    scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
+    token = credentials.strip()
+    if scheme.lower() != "bearer" or not token:
+        log_auth_failure("missing_token")
+        raise _unauthorized("Not authenticated")
+
+    try:
+        principal = await get_identity_verifier().verify(token)
+    except InvalidTokenError as exc:
+        # 3. Legacy cutover token.
+        principal = _legacy_principal(
+            token, _secret(settings.LEGACY_HS256_SECRET), settings=settings
+        )
+        if principal is None:
+            log_auth_failure("invalid_or_expired_token")
+            raise _unauthorized("Invalid or expired token") from exc
+
+    return _publish_attribution(request, principal)
 
 
-CurrentUser = Annotated[UserModel, Depends(get_current_user)]
+CurrentUser = Annotated[Principal, Depends(get_current_user)]
 
 
-async def get_request_origin(
-    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-) -> JobOrigin:
+def get_request_origin(request: Request) -> JobOrigin:
     """Report **how** the request authenticated, for job-origin tracking.
 
-    Mirrors the precedence inside :func:`get_current_user` exactly: an
-    ``X-API-Key`` header wins over the bearer token, so a request that presents
-    both is an ``API`` request because that is the credential the API actually
-    used. This deliberately duplicates no authentication — it reads the same
-    header and performs no lookup, no validation and no I/O, so it adds nothing
-    to the request cost and cannot reject anyone. Invalid credentials are still
-    rejected by ``get_current_user``, which every endpoint here also depends on.
+    The resolved method is read from request state, written by
+    :func:`get_current_user`; that is the credential the API actually used, so
+    a request presenting both a bearer token and gateway headers is classified
+    by whichever one authenticated it.
 
-    Only two outcomes are possible at this layer. ``GUEST`` is never produced by
-    a header — guest endpoints have no ``CurrentUser`` and set it literally.
+    The ``X-API-Key`` fallback preserves behaviour for a caller that has not yet
+    moved behind the gateway. It performs no authentication and cannot reject
+    anyone; invalid credentials are rejected by ``get_current_user``, which every
+    endpoint using this dependency also depends on.
     """
-    return JobOrigin.API if x_api_key else JobOrigin.WEB
+    method = getattr(request.state, _STATE_AUTH_METHOD, None)
+    if method is None:
+        method = "api_key" if request.headers.get("X-API-Key") else None
+    return JobOrigin.API if method == "api_key" else JobOrigin.WEB
 
 
 RequestOrigin = Annotated[JobOrigin, Depends(get_request_origin)]
+
+__all__ = [
+    "CurrentUser",
+    "RequestOrigin",
+    "get_current_user",
+    "get_request_origin",
+]
