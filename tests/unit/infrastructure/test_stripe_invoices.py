@@ -9,6 +9,7 @@ surface in production.
 """
 
 from __future__ import annotations
+from builtins import list as PyList
 
 import asyncio
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ from src.infrastructure.config.settings import get_settings
 class _RecordingInvoices:
     """Captures the params Stripe would have received, and answers with data."""
 
-    def __init__(self, *, data: list[Any] | None = None, error: Exception | None = None) -> None:
+    def __init__(self, *, data: PyList[Any] | None = None, error: Exception | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
         self._data = data or []
         self._error = error

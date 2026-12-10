@@ -23,6 +23,7 @@ Session's ``discounts`` is a **plain list** (``Session.discounts`` is declared
 """
 
 from __future__ import annotations
+from builtins import list as PyList
 
 import asyncio
 from types import SimpleNamespace
@@ -95,7 +96,7 @@ def _promo(cid: str = "promo_student1", code: str | None = "STUDENT1") -> Resolv
 
 
 class _RecordingPromotionCodes:
-    def __init__(self, matches: list[Any]) -> None:
+    def __init__(self, matches: PyList[Any]) -> None:
         self.matches = matches
         self.lookups: list[dict[str, Any]] = []
 

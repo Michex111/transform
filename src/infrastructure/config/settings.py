@@ -48,46 +48,6 @@ class Settings(BaseSettings):
     # Environment: "development" | "production"
     ENVIRONMENT: str = "development"
 
-    # ------------------------------------------------------------------
-    # Identity (transform-identity)
-    # ------------------------------------------------------------------
-    # The API no longer signs or stores credentials. It verifies RS256 access
-    # tokens locally through the identity JWKS, and trusts gateway-attested
-    # API-key headers only when the shared secret matches.
-    IDENTITY_ISSUER: str = "http://localhost:8100"
-    # The audience the REST API accepts. Kept separate from the MCP audience: an
-    # agent token minted for the MCP resource must not authenticate to account
-    # endpoints just because it is valid for this deployment.
-    IDENTITY_API_AUDIENCE: str = "transform-api"
-    # Fallback list used only when `IDENTITY_API_AUDIENCE` is blank (tests and
-    # very old deployments).
-    IDENTITY_AUDIENCES: list[str] = ["transform-api"]
-    IDENTITY_JWKS_URL: str | None = None
-    IDENTITY_INTROSPECTION_URL: str | None = None
-    IDENTITY_INTROSPECTION_CLIENT_ID: str | None = None
-    IDENTITY_INTROSPECTION_CLIENT_SECRET: SecretStr | None = None
-    # The audience accepted for MCP bearer tokens; blank means the MCP resource
-    # URL, which identity uses as the RFC 8707 resource indicator.
-    IDENTITY_MCP_AUDIENCE: str | None = None
-    # Written by the perimeter gateway as `X-Gateway-Auth` after a successful
-    # introspection. Never trust `X-Auth-*` without it.
-    GATEWAY_SHARED_SECRET: SecretStr | None = None
-    # Protects `/internal/*`: transform's purge/folder endpoints and identity's
-    # grant-status callbacks.
-    INTERNAL_TOKEN: SecretStr | None = None
-    TRANSFORM_INTERNAL_BASE_URL: str = "http://localhost:8000"
-    # Where transform reaches identity's `/internal/*` endpoints. The gateway
-    # denies `/internal/` on the public issuer, so a distinct URL is required
-    # whenever a gateway is in front.
-    IDENTITY_INTERNAL_BASE_URL: str | None = None
-    # Cutover only: accepts old HS256 access tokens until the timestamp passes.
-    LEGACY_HS256_SECRET: SecretStr | None = None
-    LEGACY_HS256_EXPIRES_AT: str | None = None
-
-    # Keys the transform-local MCP upload/download capability tokens. It is NOT
-    # an authentication secret any more: access tokens are signed by
-    # transform-identity, and this process only verifies them. Rotating it
-    # invalidates outstanding capabilities, not sessions.
     SECRET_KEY: SecretStr
     # Symmetric only, deliberately. `jwt_provider` both SIGNS and VERIFIES with
     # SECRET_KEY, so an asymmetric algorithm could not work at all, and the
@@ -229,138 +189,41 @@ class Settings(BaseSettings):
     # Monitoring
     SENTRY_DSN: SecretStr | None = None
 
-    # ------------------------------------------------------------------
-    # Transactional email
-    # ------------------------------------------------------------------
-    # How verification emails leave the process. ``auto`` (the default) picks a
-    # real transport as soon as one is configured — Resend when RESEND_API_KEY
-    # is set, SMTP when SMTP_HOST is set — and otherwise falls back to the
-    # console transport, which logs the message instead of sending it. ``auto``
-    # means the feature works out of the box in local development and starts
-    # really sending the moment credentials are added, with no extra switch to
-    # remember.
-    #
-    # Accepted values: auto | console | smtp | resend. A value that names a
-    # transport whose credentials are missing is a configuration error and is
-    # rejected in ``validate_settings()`` rather than silently degrading — an
-    # explicit choice must not be quietly ignored. ``auto`` is never rejected,
-    # because its whole purpose is to resolve to whatever is available.
-    EMAIL_BACKEND: str = "auto"
-
-    # Envelope sender. Must be a domain you control and have verified with your
-    # provider, or the provider will reject the send and (for Gmail-class
-    # mailboxes) the message lands in spam.
-    EMAIL_FROM_ADDRESS: str = "no-reply@example.com"
-    EMAIL_FROM_NAME: str = "Transform"
-    # Optional Reply-To. Left unset by default: a no-reply sender with a
-    # monitored reply-to is a common deliverability pattern, but pointing it at
-    # an unmonitored address is worse than omitting it.
-    EMAIL_REPLY_TO: str | None = None
-
-    # SMTP transport (EMAIL_BACKEND=smtp). Works with any provider that speaks
-    # SMTP — SendGrid, Postmark, Mailgun, Amazon SES, Google Workspace.
-    SMTP_HOST: str | None = None
-    SMTP_PORT: int = 587
-    SMTP_USERNAME: str | None = None
-    SMTP_PASSWORD: SecretStr | None = None
-    # STARTTLS (upgrade a plaintext connection, port 587) vs implicit TLS
-    # (port 465). Exactly one of the two is normally enabled.
-    SMTP_USE_STARTTLS: bool = True
-    SMTP_USE_SSL: bool = False
-    # Bounds a stalled provider so a slow SMTP host cannot pin a request thread.
-    SMTP_TIMEOUT_SECONDS: int = 15
-
-    # Resend transport (EMAIL_BACKEND=resend).
-    RESEND_API_KEY: SecretStr | None = None
-    RESEND_API_URL: str = "https://api.resend.com/emails"
-    EMAIL_HTTP_TIMEOUT_SECONDS: int = 15
-
-    # Public origin of the SPA, used to build the links in outbound email
-    # (e.g. ``https://transform-web.onrender.com``). Must NOT include a
-    # trailing slash or the `/app` suffix — it is joined with a route path.
+    # Public origin of the SPA. Still used by Stripe (checkout redirects and
+    # logo derivation); identity keeps its own copy for verification links.
     APP_BASE_URL: str = "http://localhost:5173"
 
-    # How long a verification link stays valid. Bounded on the low side by how
-    # long a user realistically takes to open their inbox, and on the high side
-    # by how long a leaked mailbox/URL stays exploitable.
-    EMAIL_VERIFICATION_TTL_HOURS: int = 24
-
-    # Minimum gap between two verification emails for the same account. Stops
-    # the resend endpoint from being usable as a mail-bomb against a third
-    # party's inbox (and from burning the provider's sending quota).
-    EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS: int = 60
-
-    # How long a password-reset link stays valid. Materially shorter than the
-    # verification link on purpose: a reset token is not an address proof, it
-    # is a full account-takeover credential (following it sets a new password
-    # with no further authentication), so its exploitable window is kept small.
-    PASSWORD_RESET_TTL_MINUTES: int = 60
-
-    # Minimum gap between two reset emails for the same account. Same reasoning
-    # as the verification cooldown: without it, `forgot-password` is a mail-bomb
-    # aimed at a third party's inbox — and it is unauthenticated, so anyone can
-    # aim it.
-    PASSWORD_RESET_RESEND_COOLDOWN_SECONDS: int = 60
-
-    # Master switch for the verification gate. When true an unverified account
-    # cannot sign in. This exists as an operational safety valve: if the email
-    # provider is down or misconfigured, turning this off restores sign-in for
-    # a backlog of legitimately-registered users immediately (an env change plus
-    # a restart) instead of leaving every new signup locked out until the
-    # provider is fixed. Accounts that later verify are unaffected either way.
-    EMAIL_VERIFICATION_REQUIRED: bool = True
-
     # ------------------------------------------------------------------
-    # Transactional SMS (phone verification)
+    # Identity (transform-identity)
     # ------------------------------------------------------------------
-    # How phone-verification codes leave the process. ``auto`` (the default)
-    # resolves to Twilio as soon as all three credentials are present, and
-    # otherwise falls back to the console transport, which logs the message
-    # (including the code) instead of sending it.
-    #
-    # Accepted values: auto | console | twilio. Naming a transport whose
-    # credentials are missing is a startup error — an explicit choice must not
-    # be quietly downgraded to a log sink, or a deployment that *believes* it is
-    # texting users would silently write codes to a log nobody reads. ``auto``
-    # is never rejected, because its whole purpose is to resolve to whatever is
-    # available; the boot banner says which transport won.
-    SMS_BACKEND: str = "auto"
-
-    # Twilio Programmable Messaging (SMS_BACKEND=twilio). The account SID is not
-    # secret, but the auth token is, so it is a SecretStr like the other
-    # provider credentials.
-    TWILIO_ACCOUNT_SID: SecretStr | None = None
-    TWILIO_AUTH_TOKEN: SecretStr | None = None
-    # The sender in E.164 — either a Twilio number you own or a Messaging
-    # Service sender. Omitting it is the most common cause of a 400 from
-    # Twilio, so it is required explicitly rather than defaulted.
-    TWILIO_FROM_NUMBER: str | None = None
-    # Bounds a stalled provider so a slow Twilio API cannot pin a request
-    # worker while the user waits for their code.
-    SMS_HTTP_TIMEOUT_SECONDS: int = 15
-
-    # How long a verification code stays valid. Bounded on the low side by SMS
-    # delivery latency (carrier queues can add minutes) and on the high side by
-    # how long a leaked message stays usable.
-    PHONE_VERIFICATION_TTL_MINUTES: int = 10
-
-    # Minimum gap between two codes for the same account. Stops the resend
-    # endpoint from being an SMS bomb — which costs the operator real money per
-    # message, unlike a resend email — and stops it being a probe.
-    PHONE_VERIFICATION_RESEND_COOLDOWN_SECONDS: int = 60
-
-    # Failed guesses a code tolerates before it is burned and the user must
-    # request a new one. This is the only defence a 6-digit code has against
-    # online brute force (~20 bits of entropy), so it is not optional.
-    PHONE_VERIFICATION_MAX_ATTEMPTS: int = 5
-
-    # NOTE: there is deliberately NO ``PHONE_VERIFICATION_REQUIRED`` and no
-    # sign-in gate on the phone number, unlike email. Email is the
-    # account-recovery channel, so proving it is worth a lockout risk; a phone
-    # number is not. Gating sign-in on it would create a lockout with no
-    # recovery path (the operator's SMS provider going down would lock every
-    # user out) and no benefit. Phone verification is opt-in from the settings
-    # page. See ``domain/security/enitities/phone_verification.py``.
+    # The API no longer signs or stores credentials. It verifies RS256 access
+    # tokens locally through the identity JWKS, and trusts gateway-attested
+    # API-key headers only when the shared secret matches.
+    IDENTITY_ISSUER: str = "http://localhost:8100"
+    # The audience the REST API accepts. Kept separate from the MCP audience: an
+    # agent token minted for the MCP resource must not authenticate to account
+    # endpoints just because it is valid for this deployment.
+    IDENTITY_API_AUDIENCE: str = "transform-api"
+    IDENTITY_AUDIENCES: list[str] = ["transform-api"]
+    IDENTITY_JWKS_URL: str | None = None
+    IDENTITY_INTROSPECTION_URL: str | None = None
+    IDENTITY_INTROSPECTION_CLIENT_ID: str | None = None
+    IDENTITY_INTROSPECTION_CLIENT_SECRET: SecretStr | None = None
+    # The audience accepted for MCP bearer tokens; blank means the MCP resource
+    # URL, which identity uses as the RFC 8707 resource indicator.
+    IDENTITY_MCP_AUDIENCE: str | None = None
+    # Written by the perimeter gateway as `X-Gateway-Auth` after a successful
+    # introspection. Never trust `X-Auth-*` without it.
+    GATEWAY_SHARED_SECRET: SecretStr | None = None
+    # Protects `/internal/*` on both services.
+    INTERNAL_TOKEN: SecretStr | None = None
+    TRANSFORM_INTERNAL_BASE_URL: str = "http://localhost:8000"
+    # Where transform reaches identity's `/internal/*` endpoints; the gateway
+    # denies `/internal/` on the public issuer.
+    IDENTITY_INTERNAL_BASE_URL: str | None = None
+    # Cutover only: accepts old HS256 access tokens until the timestamp passes.
+    LEGACY_HS256_SECRET: SecretStr | None = None
+    LEGACY_HS256_EXPIRES_AT: str | None = None
 
     # ------------------------------------------------------------------
     # AI assistant ("Transform AI")
@@ -790,9 +653,9 @@ class Settings(BaseSettings):
     CREDIT_DISCOUNT_PRO_PLUS: float = 0.6  # 40% off
     CREDIT_DISCOUNT_ENTERPRISE: float = 0.5  # 50% off
 
-    # ``extra="ignore"`` is deliberate during the cutover: deployments still
-    # carry the retired auth/email/SMS variables, and a stale variable must not
-    # prevent the API from booting after the owning service moved them.
+    # ``extra="ignore"`` is deliberate: deployments still carry the retired
+    # auth/email/SMS variables, and a stale variable must not prevent boot after
+    # the owning service moved them to transform-identity.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # Secrets that must never be used outside local development.
@@ -803,7 +666,6 @@ class Settings(BaseSettings):
         "your-secret-key",
     }
 
-    _SUPPORTED_EMAIL_BACKENDS = frozenset({"auto", "console", "smtp", "resend"})
 
     # Algorithms `jwt_provider` may be configured with.
     #
@@ -814,7 +676,6 @@ class Settings(BaseSettings):
     # boot rather than trusted.
     _SUPPORTED_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
 
-    _SUPPORTED_SMS_BACKENDS = frozenset({"auto", "console", "twilio"})
 
     _SUPPORTED_AI_BACKENDS = frozenset({"auto", "openai", "gemini", "echo"})
 
@@ -827,44 +688,6 @@ class Settings(BaseSettings):
     #: maps to a concrete container network topology — see the settings block.
     _SUPPORTED_EGRESS_POLICIES = frozenset({"none", "proxy", "unrestricted"})
 
-    def _resolve_email_backend(self) -> str:
-        """The concrete email transport to use: console | smtp | resend.
-
-        ``auto`` prefers a real transport over a discard transport, checking
-        Resend first (an API key is a deliberate, single-purpose credential)
-        before SMTP. Callers should use this rather than reading
-        ``EMAIL_BACKEND`` directly so the resolution rule lives in one place.
-        """
-        configured = self.EMAIL_BACKEND.strip().lower()
-        if configured != "auto":
-            return configured
-        if self.RESEND_API_KEY and self.RESEND_API_KEY.get_secret_value().strip():
-            return "resend"
-        if self.SMTP_HOST:
-            return "smtp"
-        return "console"
-
-    def _resolve_sms_backend(self) -> str:
-        """The concrete SMS transport to use: console | twilio.
-
-        ``auto`` resolves to Twilio only when *all* of the account SID, auth
-        token and from-number are set — a partial configuration would produce a
-        transport that fails on every send, which is strictly worse than the
-        console sink that at least reports the code. Callers should use this
-        rather than reading ``SMS_BACKEND`` directly so the rule lives in one
-        place.
-        """
-        configured = self.SMS_BACKEND.strip().lower()
-        if configured != "auto":
-            return configured
-        if (
-            self.TWILIO_ACCOUNT_SID is not None
-            and self.TWILIO_AUTH_TOKEN is not None
-            and self.TWILIO_FROM_NUMBER
-        ):
-            return "twilio"
-        return "console"
-
     def _ai_key_present(self) -> bool:
         """True when a usable AI API key is configured.
 
@@ -872,7 +695,7 @@ class Settings(BaseSettings):
         (empty), and treating that as "configured" would make a copied template
         resolve to the real provider and then fail every turn with a 401 — the
         exact opposite of the ``auto`` promise that an unconfigured deployment
-        still works. (``EMAIL_BACKEND`` has the same trap; this one is closed.)
+        still works.
         """
         if self.AI_API_KEY is None:
             return False
@@ -936,7 +759,6 @@ class Settings(BaseSettings):
     def mcp_consent_url(self) -> str:
         """Absolute identity consent URL for the browser authorization flow."""
         return f"{self.IDENTITY_ISSUER.rstrip('/')}/consent"
-
     def _validate_mcp(self, environment: str) -> None:
         """Check the MCP configuration, hard-failing only on unsafe choices.
 
@@ -1034,14 +856,6 @@ class Settings(BaseSettings):
             "priority": self.AI_MODEL_PRIORITY,
         }
         return by_level.get(level.strip().lower(), "").strip() or self.AI_MODEL
-
-    def _twilio_credentials_complete(self) -> bool:
-        """True when every Twilio credential is present."""
-        return (
-            self.TWILIO_ACCOUNT_SID is not None
-            and self.TWILIO_AUTH_TOKEN is not None
-            and bool(self.TWILIO_FROM_NUMBER)
-        )
 
     def _validate_upload_limits(self) -> None:
         """Guard the upload-size and multipart invariants.
@@ -1145,7 +959,9 @@ class Settings(BaseSettings):
                 "headers will be ignored and only bearer JWTs will authenticate."
             )
         if self.LEGACY_HS256_SECRET is not None:
-            if environment == "production" and not (self.LEGACY_HS256_EXPIRES_AT or "").strip():
+            if environment == "production" and not (
+                self.LEGACY_HS256_EXPIRES_AT or ""
+            ).strip():
                 raise RuntimeError(
                     "LEGACY_HS256_SECRET requires LEGACY_HS256_EXPIRES_AT in "
                     "production, so the symmetric-token compatibility window "
@@ -1217,63 +1033,6 @@ class Settings(BaseSettings):
                 "WORKSPACE_RUNTIME_EGRESS=unrestricted: executed code can reach any "
                 "routable address, including cloud metadata endpoints. This is not "
                 "safe for untrusted code; use 'none' or 'proxy'."
-            )
-
-        # Email transport. An explicit choice is honoured or rejected — never
-        # silently downgraded to the console sink, because that would drop real
-        # verification emails for real users while every health check stayed
-        # green. ``auto`` is exempt: it exists precisely to fall back.
-        email_backend = self.EMAIL_BACKEND.strip().lower()
-        if email_backend not in self._SUPPORTED_EMAIL_BACKENDS:
-            raise RuntimeError(
-                f"Unsupported EMAIL_BACKEND {self.EMAIL_BACKEND!r}; expected one of "
-                f"{sorted(self._SUPPORTED_EMAIL_BACKENDS)}."
-            )
-        if (
-            email_backend == "resend"
-            and (
-                self.RESEND_API_KEY is None
-                or not self.RESEND_API_KEY.get_secret_value().strip()
-            )
-        ):
-            raise RuntimeError("EMAIL_BACKEND=resend requires RESEND_API_KEY.")
-        if email_backend == "smtp" and not self.SMTP_HOST:
-            raise RuntimeError("EMAIL_BACKEND=smtp requires SMTP_HOST.")
-        if self.SMTP_USE_SSL and self.SMTP_USE_STARTTLS:
-            # Both at once means "connect with TLS, then upgrade to TLS".
-            raise RuntimeError(
-                "SMTP_USE_SSL and SMTP_USE_STARTTLS are mutually exclusive; "
-                "use SMTP_USE_SSL for port 465 or SMTP_USE_STARTTLS for port 587."
-            )
-        if self.EMAIL_VERIFICATION_TTL_HOURS <= 0:
-            raise RuntimeError("EMAIL_VERIFICATION_TTL_HOURS must be positive.")
-        if self.PASSWORD_RESET_TTL_MINUTES <= 0:
-            # Fail closed at boot: a non-positive TTL issues reset links that are
-            # already dead, which reads as "reset is broken" to every user while
-            # every health check stays green.
-            raise RuntimeError("PASSWORD_RESET_TTL_MINUTES must be positive.")
-
-        # SMS transport. Same contract as email: an explicit choice is honoured
-        # or rejected, never silently downgraded to the console sink. A
-        # deployment that thinks it is texting users must not be writing codes
-        # to a log instead.
-        sms_backend = self.SMS_BACKEND.strip().lower()
-        if sms_backend not in self._SUPPORTED_SMS_BACKENDS:
-            raise ValueError(
-                f"Unsupported SMS_BACKEND {self.SMS_BACKEND!r}; expected one of "
-                f"{sorted(self._SUPPORTED_SMS_BACKENDS)}."
-            )
-        if sms_backend == "twilio" and not self._twilio_credentials_complete():
-            raise RuntimeError(
-                "SMS_BACKEND=twilio requires TWILIO_ACCOUNT_SID, "
-                "TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER."
-            )
-        if self.PHONE_VERIFICATION_TTL_MINUTES <= 0:
-            raise RuntimeError("PHONE_VERIFICATION_TTL_MINUTES must be positive.")
-        if self.PHONE_VERIFICATION_MAX_ATTEMPTS <= 0:
-            raise RuntimeError(
-                "PHONE_VERIFICATION_MAX_ATTEMPTS must be positive — a code with "
-                "no attempt ceiling is brute-forceable in seconds."
             )
 
         # Checkout presentation. An unknown value is rejected rather than
@@ -1405,107 +1164,11 @@ class Settings(BaseSettings):
                     "encrypt files at rest."
                 )
 
-        self._warn_on_degraded_email_delivery()
-        self._warn_on_degraded_sms_delivery()
         # Deliberately LAST: it is the least specific check (an MCP misconfiguration
         # is never the reason a boot should fail for a deployment that does not
         # want MCP), and running it first masked the SECRET_KEY / ALLOWED_ORIGINS /
         # BACKBLAZE_USE_SSL errors that are the actually actionable ones.
         self._validate_mcp(environment)
-
-    def _warn_on_degraded_sms_delivery(self) -> None:
-        """Log when phone-verification codes cannot actually be delivered.
-
-        A WARNING, not a startup failure — same reasoning as the email check.
-        The consequence is bounded and self-healing: the console transport
-        reports the code in the API log, so the flow still completes for a
-        developer or for an operator who is watching, and the endpoint keeps
-        answering honestly (202 with a log line, not a silent success). Real
-        delivery switches on by itself as soon as the Twilio credentials are
-        added.
-
-        The one case that must never pass quietly is a *partial* Twilio
-        configuration under ``auto``: the operator clearly intended to send real
-        SMS (they added some credentials) but the transport silently fell back
-        to console. That is called out explicitly, because there is no gate to
-        fail open here — nothing else would surface it.
-        """
-        if self._resolve_sms_backend() != "console":
-            return
-
-        if (
-            self.TWILIO_ACCOUNT_SID is not None
-            or self.TWILIO_AUTH_TOKEN is not None
-            or self.TWILIO_FROM_NUMBER
-        ):
-            logger.warning(
-                "SMS_BACKEND=%s resolved to the console transport, but Twilio "
-                "credentials are partially configured. Phone-verification codes "
-                "will be written to the log, NOT sent. Set "
-                "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER "
-                "(all three), or SMS_BACKEND=console to make this intentional.",
-                self.SMS_BACKEND,
-            )
-            return
-
-        logger.warning(
-            "SMS delivery is not configured (SMS_BACKEND=%s); "
-            "phone-verification codes will be written to the log, not sent.",
-            self.SMS_BACKEND,
-        )
-
-    def _warn_on_degraded_email_delivery(self) -> None:
-        """Log loudly when verification email cannot actually be delivered.
-
-        Deliberately a WARNING rather than a startup failure. A hard failure
-        here would turn "credentials not added yet" into a total API outage
-        (``RUN_MIGRATIONS``-style startup abort), which is a far worse outcome
-        than a degraded feature — and the fix is an env var, which the operator
-        may not be able to set at the moment the deploy lands.
-
-        The consequence of the degraded mode is bounded and self-healing:
-        ``register_user`` suspends the verification gate while no real transport
-        is configured, so registration and sign-in keep working exactly as they
-        did before this feature existed, and full enforcement switches on by
-        itself as soon as a transport is configured. Nothing is ever silently
-        half-enforced.
-        """
-        if self._resolve_email_backend() != "console":
-            if "localhost" in self.APP_BASE_URL or "127.0.0.1" in self.APP_BASE_URL:
-                # Checked regardless of transport: a localhost link is broken
-                # whether it is sent by Resend, SMTP, or nobody at all.
-                logger.error(
-                    "APP_BASE_URL is %r, so verification links would point at the "
-                    "developer's machine and be unusable for real users. Set it to "
-                    "the public SPA origin (e.g. https://transform-web.onrender.com).",
-                    self.APP_BASE_URL,
-                )
-            return
-
-        if self.EMAIL_VERIFICATION_REQUIRED:
-            logger.error(
-                "Email delivery is not configured (EMAIL_BACKEND=%s), so email "
-                "verification is SUSPENDED: new accounts are still marked "
-                "unverified and no verification email can be sent, but sign-in is "
-                "NOT blocked, because blocking it would lock out every new signup "
-                "with no way to recover. Set RESEND_API_KEY (or SMTP_HOST + SMTP_* "
-                "/ EMAIL_BACKEND=smtp) to enable real delivery and enforcement.",
-                self.EMAIL_BACKEND,
-            )
-        else:
-            logger.warning(
-                "Email delivery is not configured (EMAIL_BACKEND=%s); verification "
-                "emails will be logged, not sent.",
-                self.EMAIL_BACKEND,
-            )
-
-        if "localhost" in self.APP_BASE_URL or "127.0.0.1" in self.APP_BASE_URL:
-            logger.error(
-                "APP_BASE_URL is %r, so verification links would point at the "
-                "developer's machine and be unusable for real users. Set it to the "
-                "public SPA origin (e.g. https://transform-web.onrender.com).",
-                self.APP_BASE_URL,
-            )
 
 
 @lru_cache

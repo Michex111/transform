@@ -12,6 +12,7 @@ at all), not an invalid code.
 """
 
 from __future__ import annotations
+from builtins import list as PyList
 
 import asyncio
 from types import SimpleNamespace
@@ -54,7 +55,7 @@ def _expanded_discount() -> Any:
     )
 
 class _RecordingPromotionCodes:
-    def __init__(self, matches: list[Any]) -> None:
+    def __init__(self, matches: PyList[Any]) -> None:
         self.matches = matches
         self.lookups: list[dict[str, Any]] = []
 

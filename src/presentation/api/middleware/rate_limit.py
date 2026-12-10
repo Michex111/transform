@@ -9,49 +9,72 @@ import logging
 import time
 from typing import Callable
 
-import jwt as pyjwt
-
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.infrastructure.adapters.security.rate_limiter import RedisRateLimiter
+from src.application.services.mcp.upload_capability import UPLOAD_PATH as _MCP_UPLOAD_PATH
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.logging.audit import log_rate_limited
 from src.infrastructure.redis.client import create_redis_client
 
 logger = logging.getLogger(__name__)
 
-#: The attachment upload endpoint. Keyed by its capability rather than the
-#: client IP: hosted code sandboxes share a small pool of egress addresses, so an
-#: IP bucket throttles unrelated users together, and a 429 mid-upload looks
-#: exactly like a broken link.
-_MCP_UPLOAD_PATH = "/api/v1/mcp/upload"
+# Auth endpoints get the stricter bucket. `verify-email` and
+# `resend-verification` belong here because both are unauthenticated and act on
+# a secret (a token) or trigger a send to a third party's inbox: leaving them on
+# the looser per-IP default would make the resend endpoint a cheap mail-bomb and
+# leave the token endpoint open to high-rate guessing.
+#
+# The profile-overhaul additions:
+# * `me/password` re-verifies a password, so it is a credential-guessing target
+#   like `/token` — and it is authenticated, so the default key would otherwise
+#   be the (much looser) per-token bucket.
+# * `me/phone` / `me/phone/resend` cost real money per message. At the
+#   authenticated limit (600/min) a single account could burn an SMS budget in
+#   seconds, and the strict 10/min cap is the control that makes that
+#   impossible.
+# * `me/phone/verify` is a 6-digit guess target: ~20 bits of entropy, which the
+#   per-code attempt ceiling also throttles, but the request rate must be capped
+#   too or an attacker can rotate through many numbers.
+#
+# The recovery-flow additions:
+# * `forgot-password` is unauthenticated *and* sends mail to a third party, so
+#   on the loose per-IP default it is a cheap mail-bomb: one client can aim
+#   unlimited reset messages at any address. The strict bucket is the only thing
+#   making that expensive.
+# * `reset-password` is unauthenticated and acts on a secret (the token), so it
+#   is a guessing surface exactly like `/verify-email`. A high request rate here
+#   is a high-rate attempt to brute-force a 256-bit token; the cap does not make
+#   that feasible, but it does keep the attempt rate bounded and auditable.
+#
+# Matching is an exact-path set lookup (see `_resolve_limit`), so these are the
+# literal request paths — a trailing slash or a sub-path is not covered and must
+# be added explicitly.
+#: Empty on purpose after the identity split. Every credential-guessing path
+#: (`/api/users/token`, `/register`, `/verify-email`, `/forgot-password`,
+#: `/me/password`, phone verification, …) is now served by
+#: `transform-identity`, which applies its own strict bucket. Keeping them here
+#: would describe routes this service no longer owns. Add a path only if a
+#: credential endpoint is ever reintroduced locally.
+_AUTH_PATHS: set[str] = set()
 
-
-def _jwt_bucket(token: str) -> str:
-    """Rate-limit key for a bearer token.
-
-    The subject is read from the unverified payload purely to choose a bucket;
-    nothing here authenticates the caller (``get_current_user`` does that
-    afterwards). Using the subject rather than the raw token means a refresh
-    cannot reset an account's budget, and a forged/random token that has no
-    usable subject still falls back to a bounded token-hash bucket.
-    """
-    subject: str | None = None
-    try:
-        claims = pyjwt.decode(
-            token,
-            options={"verify_signature": False, "verify_aud": False, "verify_exp": False},
-        )
-        raw_subject = claims.get("sub")
-        if raw_subject is not None and not isinstance(raw_subject, bool):
-            subject = str(raw_subject)
-    except pyjwt.PyJWTError:
-        subject = None
-
-    material = subject if subject else token
-    return "user:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+#: MCP OAuth endpoints that carry no bearer token and therefore used to fall to
+#: the anonymous per-IP bucket.
+#:
+#: Hosted MCP clients (Claude.ai, ChatGPT, Gemini) call from a small pool of
+#: shared egress addresses, so one IP-keyed bucket throttled unrelated users
+#: together — and a 429 on a token refresh disconnects the client outright. They
+#: get their own, higher bucket keyed by (client_id, IP). ``client_id`` is read
+#: from the QUERY string only: consuming a form body in middleware would break
+#: the endpoint that is about to read it.
+_MCP_OAUTH_PATHS = {
+    "/mcp/token",
+    "/mcp/register",
+    "/mcp/revoke",
+    "/mcp/authorize",
+}
 
 
 def _truncate_rate_limit_key(key: str) -> str:
@@ -116,12 +139,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """
     Sliding-window rate limiting middleware.
 
-    - Authenticated API-key traffic is keyed per key id (``X-Auth-Key-Id``,
-      injected by the gateway) or, before the gateway rewrite, per
-      ``X-API-Key`` hash.
-    - Bearer (JWT) traffic is keyed by the token subject, so refreshing a
-      token does not mint a fresh rate-limit bucket.
+    - Authenticated requests are keyed per API key (when ``X-API-Key`` is
+      present) so per-key limits are enforced cluster-wide.
     - Everything else is keyed per client IP.
+    - Auth endpoints (login/register/refresh) get a stricter limit to slow
+      brute-force attempts.
     - When Redis is reachable limits are cluster-wide; otherwise an in-memory
       fallback keeps the service functional (per-process only).
     """
@@ -193,8 +215,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """Determine the rate-limit key and window limit for a request."""
         client_ip = request.client.host if request.client else "unknown"
 
-        # The attachment upload endpoint is keyed by the CAPABILITY. Without one
-        # (a probe, or the page itself) it still gets its OWN bucket rather than
+        # The attachment upload endpoint is keyed by the CAPABILITY, not the
+        # client IP. Hosted code sandboxes (Claude, ChatGPT and similar) share a
+        # small pool of egress addresses, so an IP-keyed bucket would throttle
+        # unrelated users together — and a 429 in the middle of a legitimate
+        # upload is indistinguishable from a broken link. The capability is the
+        # right unit: one link, one uploader. Without a capability (a probe, or
+        # the page itself) the fallback still gets its OWN bucket rather than
         # the anonymous per-IP one, so a burst of link-less requests cannot
         # consume the budget of ordinary anonymous API traffic.
         if request.url.path == _MCP_UPLOAD_PATH:
@@ -204,28 +231,38 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return f"mcp-upload:{digest}", self._settings.MCP_UPLOAD_RATE_LIMIT
             return f"ip:{client_ip}:mcp-upload", self._settings.MCP_UPLOAD_RATE_LIMIT
 
-        # Per-API-key limits take priority over everything else. The gateway
-        # introspects ``X-API-Key`` and injects the key id, so keying by id
-        # avoids hashing the credential and keeps the bucket stable across
-        # requests. The raw header is the fallback for a pre-gateway caller.
-        key_id = request.headers.get("x-auth-key-id")
-        if key_id:
-            return f"apikey:{key_id.strip()}", self._settings.RATE_LIMIT_API_KEY_DEFAULT
+        # Credential-guessing endpoints are always keyed by client IP at the
+        # strict auth limit, even when the caller sends an X-API-Key or bearer
+        # header. Otherwise an attacker could send a throwaway header to obtain
+        # the (much higher) API-key/token bucket and brute-force unlimited
+        # passwords. The SPA's own /users/token and /users/refresh calls send
+        # neither header, so legitimate traffic is unaffected.
+        if request.url.path in _AUTH_PATHS:
+            return f"ip:{client_ip}:auth", self._settings.RATE_LIMIT_AUTH
 
+        # MCP OAuth endpoints: own bucket, keyed by (client_id, IP). Ahead of the
+        # API-key/bearer branches because these requests are unauthenticated by
+        # design, and ahead of the generic IP bucket so a shared hosted-client
+        # egress address cannot throttle unrelated users' token refreshes.
+        if request.url.path in _MCP_OAUTH_PATHS:
+            client_id = (request.query_params.get("client_id") or "")[:128]
+            digest = hashlib.sha256(f"{client_id}|{client_ip}".encode("utf-8")).hexdigest()
+            return f"mcp-oauth:{digest}", self._settings.MCP_OAUTH_RATE_LIMIT
+
+        # Per-API-key limits take priority over everything else.
         api_key = request.headers.get("x-api-key")
         if api_key:
             key = "apikey:" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
             return key, self._settings.RATE_LIMIT_API_KEY_DEFAULT
 
-        # Authenticated users get a much higher limit than anonymous IPs, so
+        # Authenticated users are keyed by their access token (stable for the
+        # token lifetime) and get a much higher limit than anonymous IPs, so
         # legitimate SPA usage is not throttled by the shared-IP free limit.
-        # Bucketing by the token subject (not the token itself) means a token
-        # refresh cannot reset the budget; a malformed token falls back to its
-        # hash so random-token floods still land in bounded buckets.
         authorization = request.headers.get("authorization")
         if authorization and authorization.lower().startswith("bearer "):
-            token = authorization[7:].strip()
-            return _jwt_bucket(token), self._settings.RATE_LIMIT_AUTHENTICATED
+            token = authorization[7:]
+            key = "user:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+            return key, self._settings.RATE_LIMIT_AUTHENTICATED
 
         # Guest endpoints get the guest limit.
         if "/guest" in request.url.path:
