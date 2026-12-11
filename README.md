@@ -168,6 +168,17 @@ docker compose -f deployment/docker/compose.yaml up -d
 # Swagger docs at http://localhost:8000/docs
 ```
 
+For an isolated development stack using Backblaze instead of local MinIO,
+configure the Backblaze endpoint, credentials, bucket, and TLS in `.env`, then
+run:
+
+```bash
+docker compose -f deployment/docker/compose.identity-dev.yaml up --build -d api worker-dev
+```
+
+This stack uses its own PostgreSQL and Redis volumes and does not publish their
+ports. Its API listens on `127.0.0.1:8000`.
+
 ### Local Development (without Docker)
 
 ```bash

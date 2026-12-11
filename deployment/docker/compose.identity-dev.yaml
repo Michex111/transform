@@ -1,0 +1,66 @@
+# Isolated local API and worker using the Backblaze settings in the root .env.
+name: transform-identity-dev
+
+services:
+  api:
+    image: transform-identity-dev:local
+    build:
+      context: ../../
+      dockerfile: deployment/docker/worker.Dockerfile
+    command: uv run uvicorn src.presentation.api.main:app --host 0.0.0.0 --port 8000
+    env_file:
+      - ../../.env
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-dev:
+    image: transform-identity-dev:local
+    build:
+      context: ../../
+      dockerfile: deployment/docker/worker.Dockerfile
+    command: uv run python -m workers.converter_workers.main
+    env_file:
+      - ../../.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15m
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: transform
+      POSTGRES_PASSWORD: transform_secret
+      POSTGRES_DB: transform
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U transform"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
