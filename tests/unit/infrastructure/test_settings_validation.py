@@ -19,6 +19,11 @@ CUSTOM_DOMAIN_ORIGIN = "https://transform-to.com"
 #: purpose: it 301-redirects to the apex, so no request ever carries it.
 DEPLOYED_SPA_ORIGINS = (CUSTOM_DOMAIN_ORIGIN, STATIC_SITE_ORIGIN)
 
+#: Throwaway Fernet key for the production-safety fixtures. Production requires
+#: at-rest encryption, but the tests must not depend on a developer's `.env`
+#: (and must never contain a real deployment secret).
+TEST_ENCRYPTION_KEY = "Evmmq46q5gvKZgXf2RZ_VdkjtDLYo6031QIkG4XSszk="
+
 
 def _settings(**overrides) -> Settings:
     """Minimal valid settings for validation tests.
@@ -38,6 +43,7 @@ def _settings(**overrides) -> Settings:
         "BACKBLAZE_SECRET_KEY": "sk",
         "BASE_TARGET_KEY": "output/",
         "BACKBLAZE_USE_SSL": True,
+        "ENCRYPTION_MASTER_KEY": TEST_ENCRYPTION_KEY,
         "ALLOWED_ORIGINS": ["https://app.example.com"],
         "AI_MODEL_STANDARD": "",
         "AI_MODEL_ADVANCED": "",

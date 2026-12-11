@@ -6,6 +6,7 @@ from pathlib import Path
 # builds its client with get_settings()). Otherwise settings get cached from the
 # .env file (e.g. BASE_TARGET_KEY=output/) instead of these test defaults, which
 # breaks worker/processor tests that assert on the storage key.
+os.environ.setdefault("SECRET_KEY", "uG09pYgAmXNKhjObu7iUkjWoo7U3I7dyL-w7LdCv-Oo")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 os.environ.setdefault("BACKBLAZE_ENDPOINT", "https://example.invalid")
 os.environ.setdefault("BACKBLAZE_ACCESS_KEY", "dummy-access-key")

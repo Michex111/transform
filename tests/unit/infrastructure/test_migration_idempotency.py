@@ -26,6 +26,9 @@ asserted on the migration sources instead:
 from pathlib import Path
 
 import pytest
+from alembic.script import ScriptDirectory
+
+from src.infrastructure.database.initializer import build_alembic_config
 
 MIGRATIONS_DIR = (
     Path(__file__).resolve().parents[3] / "src" / "infrastructure" / "database" / "migrations"
@@ -35,6 +38,14 @@ VERSIONS_DIR = MIGRATIONS_DIR / "versions"
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+def test_identity_and_mcp_branches_have_a_single_head() -> None:
+    scripts = ScriptDirectory.from_config(build_alembic_config())
+    assert scripts.get_current_head() is not None
+    revisions = {revision.revision for revision in scripts.walk_revisions()}
+
+    assert {"0032_release_auth_tables", "0031_mcp_upload_intents"} <= revisions
 
 
 @pytest.mark.parametrize(
