@@ -34,7 +34,40 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      // Forward API calls to the FastAPI backend during development.
+      // In production the edge gateway splits these paths: identity owns
+      // authentication, profile, API keys and the MCP consent surface, while
+      // transform owns files/conversions/billing. The dev server must perform
+      // the same split, otherwise `POST /api/users/token` is proxied to the
+      // transform API — which has no `/api/users` routes — and every login
+      // fails with a 404.
+      //
+      // More specific prefixes must precede "/api": Vite matches these in
+      // insertion order and the first hit wins.
+      "/api/users": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      "/api/v1/api-keys": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      "/api/v1/user/profile": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      "/api/v1/oauth": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      "/api/v1/mcp/connected-apps": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      "/api/v1/mcp/authorize": {
+        target: "http://localhost:8100",
+        changeOrigin: true,
+      },
+      // Forward the remaining API calls to the FastAPI backend.
       "/api": {
         target: "http://localhost:8000",
         changeOrigin: true,
@@ -43,7 +76,15 @@ export default defineConfig({
       // (`/docs`, `/health`), which the Support page links to. Forward those too,
       // otherwise they would be served by the SPA router (an empty page).
       "/docs": { target: "http://localhost:8000", changeOrigin: true },
+      // Swagger UI at /docs fetches this absolute URL, so it must be proxied
+      // too or the page renders with an empty schema.
+      "/openapi.json": { target: "http://localhost:8000", changeOrigin: true },
+      "/redoc": { target: "http://localhost:8000", changeOrigin: true },
       "/health": { target: "http://localhost:8000", changeOrigin: true },
+      // Readiness and metrics are operational surfaces. They are proxied in
+      // development so both can be checked through the one forwarded port.
+      "/ready": { target: "http://localhost:8000", changeOrigin: true },
+      "/metrics": { target: "http://localhost:8000", changeOrigin: true },
     },
   },
   test: {
