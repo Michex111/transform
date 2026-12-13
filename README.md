@@ -472,6 +472,11 @@ Ambient URLs:
 | `STRIPE_CREDIT_SUCCESS_URL` | `https://transform-to.com/app/billing?credits=success` |
 | `STRIPE_CREDIT_CANCEL_URL` | `https://transform-to.com/app/billing?credits=cancelled` |
 | `STRIPE_PORTAL_RETURN_URL` | `https://transform-to.com/app/billing` |
+| `IDENTITY_ISSUER` | `https://transform-identity.onrender.com` (must not be loopback; production refuses to boot on one) |
+| `IDENTITY_API_AUDIENCE` | `transform-api` |
+| `IDENTITY_INTROSPECTION_CLIENT_ID` / `IDENTITY_INTROSPECTION_CLIENT_SECRET` | The identity service's introspection client credentials — this is what lets `X-API-Key` authenticate with no gateway |
+| `INTERNAL_TOKEN` | The same value identity holds (account purge callbacks) |
+| `IDENTITY_EDGE_ENABLED` | `true` (default). Single-origin routing — see below. |
 
 > The five `STRIPE_*` and `APP_BASE_URL` values must name the origin the user
 > actually sees, or Stripe's post-Checkout redirect and the emailed
@@ -485,6 +490,38 @@ Ambient URLs:
 | Variable | Value |
 |----------|-------|
 | `VITE_API_BASE_URL` | `https://transform-api-7b3g.onrender.com/api` |
+
+#### Single-origin routing (no perimeter gateway)
+
+The browser must reach two services: `transform-api` for files, conversions and
+billing, and `transform-identity` for sign-in, profile, API keys and the MCP
+consent screen. Production has **one** public web service, so the API serves
+both: `src/presentation/api/identity_edge.py` streams an explicit allow-list of
+identity-owned path prefixes to `IDENTITY_ISSUER` and serves everything else
+locally.
+
+```
+browser ──▶ transform-to.com (static SPA)
+              │  fetch https://transform-api-7b3g.onrender.com/api/…
+              ▼
+        transform-api ── /api/users*, /api/v1/api-keys*, … ──▶ transform-identity
+                     └── everything else ──▶ local handlers
+```
+
+Consequences to keep in mind:
+
+- **No second origin, no extra CORS entry.** The API evaluates CORS for the SPA
+  origin it already allow-lists; identity never sees the browser.
+- **API keys work without a gateway.** `X-API-Key` is introspected by the API
+  itself when `IDENTITY_INTROSPECTION_CLIENT_ID`/`_SECRET` are set. A deployment
+  missing them refuses keys rather than accepting them.
+- **The prefix list is the security boundary.** Only identity's contracted SPA
+  paths are forwarded; `/internal/*` is unreachable from the browser. Change
+  `IDENTITY_EDGE_PREFIXES` only alongside a contract change.
+- **Operating a real gateway instead** (the Compose nginx perimeter) is still
+  supported: set `IDENTITY_EDGE_ENABLED=false` so the split is done once.
+- The boot log states which mode is active; a production boot with a loopback
+  `IDENTITY_ISSUER` fails instead of deploying a dead sign-in.
 
 #### Deploy & rollback
 
