@@ -46,6 +46,7 @@ def test_identity_and_mcp_branches_have_a_single_head() -> None:
     revisions = {revision.revision for revision in scripts.walk_revisions()}
 
     assert {"0032_release_auth_tables", "0031_mcp_upload_intents"} <= revisions
+    assert "0034_drop_cross_service_user_fks" in revisions
 
 
 @pytest.mark.parametrize(
