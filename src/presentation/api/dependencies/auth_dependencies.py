@@ -4,16 +4,25 @@ The API no longer owns users, passwords, tokens or API keys. A request is
 authenticated in this order:
 
 1. **Gateway attestation** — ``X-Auth-*`` headers are trusted only when
-   ``X-Gateway-Auth`` matches ``GATEWAY_SHARED_SECRET`` in constant time. The
-   gateway itself introspects API keys and injects the subject, key id and
-   scopes, so the API performs no key lookup here.
-2. **Bearer JWT** — verified locally against the identity JWKS (RS256). No
+   ``X-Gateway-Auth`` matches ``GATEWAY_SHARED_SECRET`` in constant time. A
+   gateway, when one is deployed, introspects API keys and injects the subject,
+   key id and scopes.
+2. **API key introspection** — ``X-API-Key`` is introspected directly against
+   identity (RFC 7662) when ``IDENTITY_INTROSPECTION_CLIENT_ID`` and
+   ``IDENTITY_INTROSPECTION_CLIENT_SECRET`` are configured. This is what makes
+   API keys work on a deployment with no perimeter gateway, which is the case
+   for the single-service Render deployment.
+3. **Bearer JWT** — verified locally against the identity JWKS (RS256). No
    database read: ``sub`` is the user id and identity remains the authority on
    whether the account exists.
-3. **Legacy HS256** — optional, only while ``LEGACY_HS256_SECRET`` is set for
+4. **Legacy HS256** — optional, only while ``LEGACY_HS256_SECRET`` is set for
    the cutover window. Accepts the old ``type == "access"`` tokens so live
    sessions drain without a hard sign-out.
-4. Otherwise **401**.
+5. Otherwise **401**.
+
+An ``X-API-Key`` header is always an authentication attempt: it never falls
+through to a bearer token, so presenting both cannot produce a caller the key
+does not represent.
 
 The dependency returns the client library's
 :class:`~transform_identity_client.Principal`, which exposes ``.id`` — the
@@ -38,7 +47,10 @@ from transform_identity_client import (
 )
 
 from src.domain.conversions.value_object.job_origin import JobOrigin
-from src.infrastructure.auth.identity import get_identity_verifier
+from src.infrastructure.auth.identity import (
+    get_identity_introspection,
+    get_identity_verifier,
+)
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.database.session import get_db_session
 from src.infrastructure.logging.audit import (
@@ -157,6 +169,41 @@ def _publish_attribution(request: Request, principal: Principal) -> Principal:
     return principal
 
 
+async def _introspect_api_key(api_key: str) -> Principal | None:
+    """Resolve an ``X-API-Key`` through identity, or return ``None``.
+
+    Returns ``None`` for an inactive/unknown key *and* when introspection is not
+    configured, because both cases must produce the same 401: a deployment
+    without the credentials is not a reason to accept the key, and a caller must
+    not be able to tell an unconfigured deployment from a wrong key.
+    """
+    client = get_identity_introspection()
+    if client is None:
+        logger.warning(
+            "An API key was presented but IDENTITY_INTROSPECTION_CLIENT_ID/SECRET "
+            "are not configured; refusing it."
+        )
+        return None
+
+    try:
+        result = await client.introspect_api_key(api_key)
+    except InvalidTokenError:
+        return None
+
+    if not result.active or result.user_id is None or result.user_id <= 0:
+        return None
+
+    return Principal(
+        id=result.user_id,
+        scopes=result.scopes,
+        # The caller authenticated with a key, not a browser session. ``method``
+        # drives job-origin labels and telemetry; ``key_id`` is what the audit
+        # log and per-key rate limiting attribute the request to.
+        method="api_key",
+        raw_claims={"key_id": result.key_id} if result.key_id else {},
+    )
+
+
 async def get_current_user(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db_session)],
@@ -185,7 +232,18 @@ async def get_current_user(
     if attested is not None:
         return _publish_attribution(request, attested)
 
-    # 2. Bearer JWT.
+    # 2. API key, introspected directly against identity. Without a perimeter
+    #    gateway this is the only path an API key has; with one, gateway
+    #    attestation has already answered above.
+    api_key = request.headers.get("X-API-Key", "").strip()
+    if api_key:
+        principal = await _introspect_api_key(api_key)
+        if principal is None:
+            log_auth_failure("invalid_api_key")
+            raise _unauthorized("Invalid or expired API key", "ApiKey")
+        return _publish_attribution(request, principal)
+
+    # 3. Bearer JWT.
     scheme, _, credentials = request.headers.get("Authorization", "").partition(" ")
     token = credentials.strip()
     if scheme.lower() != "bearer" or not token:
@@ -195,7 +253,7 @@ async def get_current_user(
     try:
         principal = await get_identity_verifier().verify(token)
     except InvalidTokenError as exc:
-        # 3. Legacy cutover token.
+        # 4. Legacy cutover token.
         principal = _legacy_principal(
             token, _secret(settings.LEGACY_HS256_SECRET), settings=settings
         )
