@@ -31,6 +31,7 @@ services:
     autoDeployTrigger: off
     dockerfilePath: ./deployment/docker/worker.Dockerfile
     dockerContext: .
+    healthCheckPath: /health
     dockerCommand: uv run uvicorn src.presentation.api.main:app --host 0.0.0.0 --port $PORT --proxy-headers "--forwarded-allow-ips=*"
 
   # -------------------------------------------------------------------------
