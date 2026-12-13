@@ -34,40 +34,10 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      // In production the edge gateway splits these paths: identity owns
-      // authentication, profile, API keys and the MCP consent surface, while
-      // transform owns files/conversions/billing. The dev server must perform
-      // the same split, otherwise `POST /api/users/token` is proxied to the
-      // transform API — which has no `/api/users` routes — and every login
-      // fails with a 404.
-      //
-      // More specific prefixes must precede "/api": Vite matches these in
-      // insertion order and the first hit wins.
-      "/api/users": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      "/api/v1/api-keys": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      "/api/v1/user/profile": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      "/api/v1/oauth": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      "/api/v1/mcp/connected-apps": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      "/api/v1/mcp/authorize": {
-        target: "http://localhost:8100",
-        changeOrigin: true,
-      },
-      // Forward the remaining API calls to the FastAPI backend.
+      // Every API call goes to the transform API, including the
+      // identity-owned paths (/api/users*, /api/v1/api-keys*, …). The API
+      // forwards those to identity itself (see identity_edge.py), so
+      // development uses exactly the same single-origin routing as production.
       "/api": {
         target: "http://localhost:8000",
         changeOrigin: true,
