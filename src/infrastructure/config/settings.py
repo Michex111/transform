@@ -21,6 +21,23 @@ logger = logging.getLogger(__name__)
 # README). Any other value is rejected at boot so a typo like ``prod`` cannot
 # silently disable the production safety checks.
 _SUPPORTED_ENVIRONMENTS = frozenset({"development", "production"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def _is_loopback(url: str) -> bool:
+    """Whether ``url``'s host is a loopback name or address.
+
+    Used only to catch a deployment pointed at a developer machine; it is
+    deliberately a host check rather than full URL parsing, so a malformed value
+    is caught by the blank/URL checks instead of by a regex.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return host.strip("[]").lower() in _LOOPBACK_HOSTS
 # How the checkout form is presented. ``auto`` (the default) honours what the
 # client asks for, so an older SPA keeps getting Stripe's own page while a newer
 # one asks for the embedded form — the two can be deployed in either order.
@@ -224,6 +241,29 @@ class Settings(BaseSettings):
     # Cutover only: accepts old HS256 access tokens until the timestamp passes.
     LEGACY_HS256_SECRET: SecretStr | None = None
     LEGACY_HS256_EXPIRES_AT: str | None = None
+
+    # ------------------------------------------------------------------
+    # Identity edge (single-origin routing)
+    # ------------------------------------------------------------------
+    # The deployment runs one public web service, so the browser must reach
+    # identity-owned paths (sign-in, profile, API keys, MCP consent) on the same
+    # origin as the API. The edge forwards exactly the prefixes below to
+    # ``IDENTITY_ISSUER`` and serves everything else locally. Disable it where a
+    # perimeter gateway already performs the split.
+    IDENTITY_EDGE_ENABLED: bool = True
+    # JSON list of path prefixes. Defaults are identity's SPA compatibility
+    # surface (transform-identity docs/api-compatibility.md). Never add
+    # ``/internal/``: it is token-protected and must stay off the public edge.
+    IDENTITY_EDGE_PREFIXES: list[str] = [
+        "/api/users",
+        "/api/v1/api-keys",
+        "/api/v1/user/profile",
+        "/api/v1/oauth",
+        "/api/v1/mcp/connected-apps",
+        "/api/v1/mcp/authorize",
+    ]
+    # Bounded so a stalled identity process cannot pin API request workers.
+    IDENTITY_EDGE_TIMEOUT_SECONDS: float = 30.0
 
     # ------------------------------------------------------------------
     # AI assistant ("Transform AI")
@@ -957,6 +997,14 @@ class Settings(BaseSettings):
             logger.warning(
                 "GATEWAY_SHARED_SECRET is not set; gateway-attested API-key "
                 "headers will be ignored and only bearer JWTs will authenticate."
+            )
+        if environment == "production" and _is_loopback(self.IDENTITY_ISSUER):
+            # A loopback issuer cannot work off a developer machine. Failing
+            # here turns "every sign-in is a 502 because the API is forwarding
+            # to itself" into a deploy that never goes live.
+            raise RuntimeError(
+                f"IDENTITY_ISSUER {self.IDENTITY_ISSUER!r} is a loopback address; "
+                "production must point at the deployed identity service."
             )
         if self.LEGACY_HS256_SECRET is not None:
             if environment == "production" and not (

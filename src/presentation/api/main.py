@@ -23,6 +23,11 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, ge
 from sqlalchemy import text
 
 from src.infrastructure.auth.identity import configure_identity
+from src.presentation.api.identity_edge import (
+    IdentityEdgeMiddleware,
+    close_identity_edge,
+    configure_identity_edge,
+)
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.database.initializer import initialize_database
 from src.infrastructure.database.session import get_engine
@@ -165,6 +170,32 @@ async def lifespan(_: FastAPI):
         ", ".join(identity_config.audiences),
     )
 
+    # Single-origin routing: the browser reaches identity-owned paths through
+    # this origin, so the SPA needs no second host and no extra CORS entry.
+    # Logged explicitly because a deployment that also runs a perimeter gateway
+    # must know the API is forwarding as well (harmless, but masking a
+    # misconfigured gateway would not be).
+    edge = configure_identity_edge(
+        identity_config.issuer,
+        settings.IDENTITY_EDGE_PREFIXES,
+        timeout_seconds=settings.IDENTITY_EDGE_TIMEOUT_SECONDS,
+        enabled=settings.IDENTITY_EDGE_ENABLED,
+    )
+    # Logged at WARNING like the resolved AI transport above: the app's own
+    # loggers default to WARNING, and an operator must be able to tell from the
+    # boot log alone whether identity-owned paths are served from this origin.
+    if edge is None:
+        logger.warning(
+            "Identity edge: DISABLED; a gateway must route identity-owned paths "
+            "or the SPA cannot sign in."
+        )
+    else:
+        logger.warning(
+            "Identity edge: forwarding %s to %s",
+            ", ".join(edge.config.prefixes),
+            edge.config.issuer,
+        )
+
     # The assistant backend. ``echo`` is not an error — it is a working
     # offline backend — but an operator who expected real model answers needs to
     # see from the boot log alone that no key is configured.
@@ -204,6 +235,7 @@ async def lifespan(_: FastAPI):
                 with contextlib.suppress(asyncio.CancelledError):
                     await housekeeping
             await ingestion.stop()
+            await close_identity_edge()
         return
 
     logger.warning("MCP transport: enabled at %s", settings.mcp_resource_url())
@@ -218,6 +250,7 @@ async def lifespan(_: FastAPI):
         # Drain the queue on shutdown so a clean deploy does not lose the final
         # seconds of activity.
         await ingestion.stop()
+        await close_identity_edge()
 
 
 app = FastAPI(
@@ -253,6 +286,12 @@ app.add_middleware(SecurityHeadersMiddleware)
 # app-wide CORS middleware's origin header (a second Allow-Origin value is
 # rejected by browsers) and to answer its own preflights.
 app.add_middleware(MCPUploadCORSMiddleware)
+
+# Single-origin routing for identity-owned paths (sign-in, profile, API keys,
+# MCP consent). Added LAST so it is OUTERMOST: those requests are streamed to
+# identity before the API's body-size cap, rate limiter and authentication
+# dependencies run, none of which apply to an identity request.
+app.add_middleware(IdentityEdgeMiddleware)
 
 
 @app.exception_handler(RequestValidationError)

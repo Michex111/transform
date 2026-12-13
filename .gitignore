@@ -54,3 +54,6 @@ skills-lock.json
 .env
 .env.*
 !.env.example
+
+# Local run state (API logs/pid) for ad-hoc validation
+.edge-run/
