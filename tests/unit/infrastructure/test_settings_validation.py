@@ -44,6 +44,9 @@ def _settings(**overrides) -> Settings:
         "BASE_TARGET_KEY": "output/",
         "BACKBLAZE_USE_SSL": True,
         "ENCRYPTION_MASTER_KEY": TEST_ENCRYPTION_KEY,
+        # Production refuses a loopback issuer; the fixture must be a deployment
+        # that could actually exist.
+        "IDENTITY_ISSUER": "https://identity.example",
         "ALLOWED_ORIGINS": ["https://app.example.com"],
         "AI_MODEL_STANDARD": "",
         "AI_MODEL_ADVANCED": "",
@@ -529,3 +532,25 @@ def test_mcp_attachment_validation_is_skipped_when_mcp_is_disabled() -> None:
         MCP_UPLOAD_LINK_TTL_SECONDS=0,
         MCP_ATTACHMENT_MAX_BYTES=1,
     ).validate_settings()
+
+
+def test_production_rejects_a_loopback_identity_issuer() -> None:
+    """A loopback issuer cannot serve a deployed SPA.
+
+    Without this, a deployment that never set IDENTITY_ISSUER would boot
+    "successfully" and answer every sign-in with a 502 from its own forwarding
+    middleware — a silent outage instead of a failed deploy.
+    """
+    with pytest.raises(RuntimeError, match="loopback"):
+        _settings(IDENTITY_ISSUER="http://localhost:8100").validate_settings()
+    with pytest.raises(RuntimeError, match="loopback"):
+        _settings(IDENTITY_ISSUER="http://127.0.0.1:8100").validate_settings()
+
+
+def test_production_accepts_a_public_identity_issuer() -> None:
+    _settings(IDENTITY_ISSUER="https://transform-identity.onrender.com").validate_settings()
+
+
+def test_development_may_use_the_local_identity() -> None:
+    dev = _settings(ENVIRONMENT="development", IDENTITY_ISSUER="http://localhost:8100")
+    dev.validate_settings()
