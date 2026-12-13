@@ -180,6 +180,10 @@ async def lifespan(_: FastAPI):
         settings.IDENTITY_EDGE_PREFIXES,
         timeout_seconds=settings.IDENTITY_EDGE_TIMEOUT_SECONDS,
         enabled=settings.IDENTITY_EDGE_ENABLED,
+        # The edge sits outside the API's CORSMiddleware, so it applies the
+        # same allow-list itself; otherwise identity would judge the SPA by its
+        # own (different) list and refuse every sign-in.
+        cors_origins=settings.ALLOWED_ORIGINS,
     )
     # Logged at WARNING like the resolved AI transport above: the app's own
     # loggers default to WARNING, and an operator must be able to tell from the

@@ -313,3 +313,117 @@ def test_a_disabled_edge_serves_locally() -> None:
 def test_configuring_with_an_empty_prefix_list_disables_the_edge() -> None:
     assert configure_identity_edge("https://identity.example", []) is None
     assert get_identity_edge() is None
+
+
+# ---------------------------------------------------------------------------
+# CORS
+#
+# The edge is outside the API's CORSMiddleware, so it owns the policy for the
+# paths it proxies. Without this, a browser preflight is forwarded to identity,
+# which judges the SPA against its own allow-list and refuses it.
+# ---------------------------------------------------------------------------
+
+SPA_ORIGIN = "https://transform-to.com"
+
+
+def _client_with_cors(handler: Any, origins: tuple[str, ...] = (SPA_ORIGIN,)) -> TestClient:
+    app = _local_app()
+    app.add_middleware(IdentityEdgeMiddleware)
+    configured = configure_identity_edge(
+        "https://identity.example",
+        DEFAULT_IDENTITY_EDGE_PREFIXES,
+        cors_origins=origins,
+        transport=httpx.MockTransport(handler),
+    )
+    assert configured is not None
+    return TestClient(app)
+
+
+def test_preflight_is_answered_without_contacting_identity() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return _streaming(400, b'{"detail": "Disallowed CORS origin"}')
+
+    client = _client_with_cors(handler)
+    response = client.options(
+        "/api/users/token",
+        headers={
+            "Origin": SPA_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == SPA_ORIGIN
+    assert response.headers["access-control-allow-credentials"] == "true"
+    assert response.headers["access-control-allow-methods"] == "POST"
+    assert "content-type" in response.headers["access-control-allow-headers"]
+    assert calls == [], "a preflight must never reach identity"
+
+
+def test_preflight_from_an_unlisted_origin_is_refused() -> None:
+    client = _client_with_cors(lambda request: _streaming(200, b"{}"))
+    response = client.options(
+        "/api/users/token",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_a_forwarded_response_carries_the_api_cors_policy() -> None:
+    """The real request needs Allow-Origin too, and identity's own must not leak."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _streaming(
+            200,
+            b'{"access_token": "abc"}',
+            {
+                "content-type": "application/json",
+                # Identity's verdict for an origin it does not know.
+                "Access-Control-Allow-Origin": "https://identity.example",
+                "Access-Control-Allow-Credentials": "true",
+            },
+        )
+
+    client = _client_with_cors(handler)
+    response = client.post(
+        "/api/users/token",
+        headers={"Origin": SPA_ORIGIN},
+        content=b"username=ada&password=secret",
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == SPA_ORIGIN
+    assert response.headers["access-control-allow-credentials"] == "true"
+    assert response.headers["vary"] == "Origin"
+
+
+def test_a_response_to_an_unlisted_origin_gets_no_cors_headers() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _streaming(200, b"{}", {"content-type": "application/json"})
+
+    client = _client_with_cors(handler)
+    response = client.get("/api/users/me", headers={"Origin": "https://evil.example"})
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_a_plain_request_without_an_origin_is_untouched() -> None:
+    """Server-to-server calls (curl, health checks) must not gain CORS headers."""
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _streaming(200, b"{}", {"content-type": "application/json"})
+
+    client = _client_with_cors(handler)
+    response = client.get("/api/users/me")
+
+    assert response.status_code == 200
+    assert "access-control-allow-origin" not in response.headers

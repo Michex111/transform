@@ -90,11 +90,21 @@ _ATTESTATION_HEADERS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class IdentityEdgeConfig:
-    """Where to forward, and for which paths."""
+    """Where to forward, for which paths, and which browser origins to allow."""
 
     issuer: str
     prefixes: tuple[str, ...]
     timeout_seconds: float = 30.0
+    #: The SPA origins this API already allows. The edge is OUTSIDE the API's
+    #: ``CORSMiddleware`` (it must be, so identity traffic bypasses the API's
+    #: body cap and rate limiter), which means the API's CORS middleware never
+    #: sees these requests. Identity would then judge the browser by *its* own
+    #: allow-list and reject the SPA with "Disallowed CORS origin". The edge
+    #: therefore applies the API's policy itself.
+    cors_origins: tuple[str, ...] = ()
+
+    def allows_origin(self, origin: str) -> bool:
+        return "*" in self.cors_origins or origin in self.cors_origins
 
     def matches(self, path: str) -> bool:
         """Whether ``path`` belongs to identity.
@@ -212,6 +222,10 @@ class IdentityEdgeMiddleware:
             await self.app(scope, receive, send)
             return
 
+        if scope["method"] == "OPTIONS" and _is_preflight(scope):
+            await _preflight(edge.config, scope, send)
+            return
+
         await self._proxy(edge, scope, receive, send)
 
     async def _proxy(
@@ -223,7 +237,9 @@ class IdentityEdgeMiddleware:
                     {
                         "type": "http.response.start",
                         "status": response.status_code,
-                        "headers": _response_headers(response),
+                        "headers": _response_headers(
+                            response, _cors_headers(edge.config, scope)
+                        ),
                     }
                 )
                 async for chunk in response.aiter_raw():
@@ -244,14 +260,93 @@ class IdentityEdgeMiddleware:
             await _error(send, 502, "IDENTITY_UNAVAILABLE", "The identity service is unreachable.")
 
 
-def _response_headers(response: httpx.Response) -> list[tuple[bytes, bytes]]:
+#: CORS headers identity may emit. They are replaced with the API's policy,
+#: because identity judges the origin against its own allow-list — which does
+#: not contain the SPA — and a duplicate Allow-Origin is rejected by browsers.
+_CORS_RESPONSE_HEADERS: frozenset[str] = frozenset(
+    {
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+        "access-control-expose-headers",
+        "access-control-max-age",
+    }
+)
+
+
+def _header(scope: Scope, name: str) -> str | None:
+    for raw_name, raw_value in scope.get("headers", []):
+        if raw_name.decode("latin-1").lower() == name:
+            return raw_value.decode("latin-1")
+    return None
+
+
+def _is_preflight(scope: Scope) -> bool:
+    return (
+        _header(scope, "access-control-request-method") is not None
+        and _header(scope, "origin") is not None
+    )
+
+
+def _cors_headers(config: IdentityEdgeConfig, scope: Scope) -> list[tuple[bytes, bytes]]:
+    """The API's CORS headers for this request, or none when the origin is refused."""
+    origin = _header(scope, "origin")
+    if not origin or not config.allows_origin(origin):
+        return []
+    return [
+        (b"access-control-allow-origin", origin.encode("latin-1")),
+        (b"access-control-allow-credentials", b"true"),
+        # The response varies by origin, so a shared cache must not reuse one.
+        (b"vary", b"Origin"),
+    ]
+
+
+def _response_headers(
+    response: httpx.Response,
+    extra: list[tuple[bytes, bytes]] | None = None,
+) -> list[tuple[bytes, bytes]]:
     headers: list[tuple[bytes, bytes]] = []
     for name, value in response.headers.multi_items():
         lowered = name.lower()
-        if lowered in _HOP_BY_HOP or lowered in _ATTESTATION_HEADERS:
+        if (
+            lowered in _HOP_BY_HOP
+            or lowered in _ATTESTATION_HEADERS
+            or lowered in _CORS_RESPONSE_HEADERS
+        ):
             continue
         headers.append((name.encode("latin-1"), value.encode("latin-1")))
-    return headers
+    return headers + list(extra or [])
+
+
+async def _preflight(config: IdentityEdgeConfig, scope: Scope, send: Send) -> None:
+    """Answer a CORS preflight without involving identity.
+
+    Forwarding it would fail: identity evaluates the origin against its own
+    allow-list, which does not contain the SPA. The answer the browser needs is
+    the API's policy, which is what the edge is configured with.
+    """
+    origin = _header(scope, "origin") or ""
+    if not config.allows_origin(origin):
+        await _error(send, 400, "CORS_ORIGIN_NOT_ALLOWED", "Origin is not allowed.")
+        return
+
+    requested_method = _header(scope, "access-control-request-method") or "GET"
+    requested_headers = _header(scope, "access-control-request-headers")
+    headers = [
+        (b"access-control-allow-origin", origin.encode("latin-1")),
+        (b"access-control-allow-credentials", b"true"),
+        (b"access-control-allow-methods", requested_method.encode("latin-1")),
+        (
+            b"access-control-allow-headers",
+            (requested_headers or "authorization,content-type").encode("latin-1"),
+        ),
+        (b"access-control-max-age", b"600"),
+        (b"vary", b"Origin"),
+        (b"content-length", b"0"),
+    ]
+    await send({"type": "http.response.start", "status": 200, "headers": headers})
+    await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 async def _error(send: Send, status: int, code: str, message: str) -> None:
@@ -283,6 +378,7 @@ def configure_identity_edge(
     *,
     timeout_seconds: float = 30.0,
     enabled: bool = True,
+    cors_origins: Iterable[str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> IdentityEdge | None:
     """Install the process-wide edge. Idempotent; returns ``None`` when disabled."""
@@ -303,6 +399,7 @@ def configure_identity_edge(
             issuer=issuer.strip(),
             prefixes=cleaned,
             timeout_seconds=timeout_seconds,
+            cors_origins=tuple(origin for origin in (cors_origins or ()) if origin),
         ),
         transport=transport,
     )
