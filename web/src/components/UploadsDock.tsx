@@ -23,6 +23,7 @@ import type { UiUpload } from "@/lib/uploadStore";
 import { useUploads } from "@/uploads/uploadsContext";
 
 const LIST_ID = "uploads-dock-list";
+const UPLOAD_COMPLETE_DISMISS_MS = 5_000;
 
 /**
  * The bottom-right active-uploads popup.
@@ -45,6 +46,7 @@ export function UploadsDock() {
   const [announcement, setAnnouncement] = useState("");
   const previousStatuses = useRef<Map<string, string>>(new Map());
   const announceSeeded = useRef(false);
+  const autoDismissTimers = useRef<Map<string, ReturnType<typeof window.setTimeout>>>(new Map());
 
   useEffect(() => {
     // Seed on the first render so rows restored from storage are not announced
@@ -69,8 +71,44 @@ export function UploadsDock() {
     if (next) setAnnouncement(next);
   }, [uploads]);
 
-  // The dock unmounts with the last row, so a fresh session starts collapsed.
-  if (typeof document === "undefined" || uploads.length === 0) return null;
+  // Successful uploads have fulfilled their progress-notification job. Give
+  // the user a few seconds to see the result, then remove the row and allow
+  // the dock to slide away. Failed and canceled uploads remain until the user
+  // dismisses them so retry/error information cannot disappear unexpectedly.
+  useEffect(() => {
+    const completed = new Set(
+      uploads.filter((upload) => upload.status === "done").map((upload) => upload.id),
+    );
+
+    for (const [id, timer] of autoDismissTimers.current) {
+      if (completed.has(id)) continue;
+      window.clearTimeout(timer);
+      autoDismissTimers.current.delete(id);
+    }
+
+    for (const id of completed) {
+      if (autoDismissTimers.current.has(id)) continue;
+      const timer = window.setTimeout(() => {
+        autoDismissTimers.current.delete(id);
+        dismiss(id);
+      }, UPLOAD_COMPLETE_DISMISS_MS);
+      autoDismissTimers.current.set(id, timer);
+    }
+  }, [uploads, dismiss]);
+
+  useEffect(() => {
+    const timers = autoDismissTimers.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (uploads.length === 0) setExpanded(false);
+  }, [uploads.length]);
+
+  if (typeof document === "undefined") return null;
 
   const activeUploads = uploads.filter((upload) => isUploadActive(upload.status));
   const finishedUploads = uploads.filter((upload) => !isUploadActive(upload.status));
@@ -93,87 +131,98 @@ export function UploadsDock() {
     // From `md` up the Transform AI launcher sits in the corner (fixed right-4
     // bottom-4, h-14), so the dock is lifted to stack cleanly above it instead
     // of overlapping the button.
-    <div className="fixed right-4 bottom-[calc(4.5rem_+_env(safe-area-inset-bottom))] z-40 w-80 max-w-[calc(100vw-2rem)] md:bottom-[calc(5.75rem_+_env(safe-area-inset-bottom))] lg:bottom-[5.75rem]">
-      <Card className="overflow-hidden shadow-2xl">
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          aria-expanded={expanded}
-          aria-controls={LIST_ID}
-          className="flex w-full items-center gap-3 px-3 py-2.5 text-left pointer-coarse:py-3"
+    <AnimatePresence>
+      {uploads.length > 0 && (
+        <motion.div
+          key="uploads-dock"
+          initial={{ opacity: 0, x: 24, y: 8 }}
+          animate={{ opacity: 1, x: 0, y: 0 }}
+          exit={{ opacity: 0, x: 32, y: 8 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed right-4 bottom-[calc(4.5rem_+_env(safe-area-inset-bottom))] z-40 w-80 max-w-[calc(100vw-2rem)] md:bottom-[calc(5.75rem_+_env(safe-area-inset-bottom))] lg:bottom-[5.75rem]"
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-container text-primary">
-            {summary.active > 0 ? (
-              <UploadSimple size={16} weight="duotone" className="animate-pulse" />
-            ) : summary.failed > 0 ? (
-              <WarningCircle size={16} weight="duotone" className="text-error" />
-            ) : summary.canceled > 0 ? (
-              /* A cancel is neither a success nor an error, so it does not get
-                 a green tick — the header would be lying twice over. */
-              <XCircle size={16} weight="duotone" className="text-muted" />
-            ) : (
-              <CheckCircle size={16} weight="duotone" className="text-success" />
-            )}
-          </span>
-
-          <span className="min-w-0 flex-1">
-            <span className="flex items-baseline justify-between gap-2">
-              <span className="truncate text-sm font-semibold text-on-background">
-                {summary.heading}
+          <Card className="overflow-hidden shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              aria-controls={LIST_ID}
+              className="flex w-full items-center gap-3 px-3 py-2.5 text-left pointer-coarse:py-3"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-container text-primary">
+                {summary.active > 0 ? (
+                  <UploadSimple size={16} weight="duotone" className="animate-pulse" />
+                ) : summary.failed > 0 ? (
+                  <WarningCircle size={16} weight="duotone" className="text-error" />
+                ) : summary.canceled > 0 ? (
+                  /* A cancel is neither a success nor an error, so it does not get
+                     a green tick — the header would be lying twice over. */
+                  <XCircle size={16} weight="duotone" className="text-muted" />
+                ) : (
+                  <CheckCircle size={16} weight="duotone" className="text-success" />
+                )}
               </span>
-              {activeUploads.length > 0 && (
-                <span className="shrink-0 font-mono text-xs text-muted">
-                  {overall.percent ?? 0}%
+
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-2">
+                  <span className="truncate text-sm font-semibold text-on-background">
+                    {summary.heading}
+                  </span>
+                  {activeUploads.length > 0 && (
+                    <span className="shrink-0 font-mono text-xs text-muted">
+                      {overall.percent ?? 0}%
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
-            {activeUploads.length > 0 && (
-              <ProgressBar
-                value={overall.percent}
-                ariaLabel="Overall upload progress"
-                className="mt-1.5"
-              />
-            )}
-          </span>
+                {activeUploads.length > 0 && (
+                  <ProgressBar
+                    value={overall.percent}
+                    ariaLabel="Overall upload progress"
+                    className="mt-1.5"
+                  />
+                )}
+              </span>
 
-          <span className="shrink-0 text-muted" aria-hidden>
-            {expanded ? <CaretDown size={16} /> : <CaretUp size={16} />}
-          </span>
-        </button>
+              <span className="shrink-0 text-muted" aria-hidden>
+                {expanded ? <CaretDown size={16} /> : <CaretUp size={16} />}
+              </span>
+            </button>
 
-        {/* Kept mounted (hidden) so `aria-controls` always names a real element. */}
-        <div
-          id={LIST_ID}
-          hidden={!expanded}
-          className="max-h-80 overflow-y-auto overscroll-contain border-t border-outline"
-        >
-          <AnimatePresence initial={false}>
-            {uploads.map((upload) => (
-              <motion.div
-                key={upload.id}
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18 }}
-              >
-                <UploadRow
-                  upload={upload}
-                  onCancel={() => cancel(upload.id)}
-                  onRetry={() => retry(upload.id)}
-                  onDismiss={() => dismiss(upload.id)}
-                />
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
+            {/* Kept mounted (hidden) so `aria-controls` always names a real element. */}
+            <div
+              id={LIST_ID}
+              hidden={!expanded}
+              className="max-h-80 overflow-y-auto overscroll-contain border-t border-outline"
+            >
+              <AnimatePresence initial={false}>
+                {uploads.map((upload) => (
+                  <motion.div
+                    key={upload.id}
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.18 }}
+                  >
+                    <UploadRow
+                      upload={upload}
+                      onCancel={() => cancel(upload.id)}
+                      onRetry={() => retry(upload.id)}
+                      onDismiss={() => dismiss(upload.id)}
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </div>
 
-        {/* `polite` so it waits for a pause rather than interrupting the user
-            mid-sentence; `sr-only` because the visual state is already there. */}
-        <div aria-live="polite" className="sr-only">
-          {announcement}
-        </div>
-      </Card>
-    </div>,
+            {/* `polite` so it waits for a pause rather than interrupting the user
+                mid-sentence; `sr-only` because the visual state is already there. */}
+            <div aria-live="polite" className="sr-only">
+              {announcement}
+            </div>
+          </Card>
+        </motion.div>
+      )}
+    </AnimatePresence>,
     document.body,
   );
 }

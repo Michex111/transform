@@ -34,6 +34,7 @@
 export type Bytes = Uint8Array<ArrayBuffer>;
 
 export const FENCR_MAGIC: Bytes = new Uint8Array([0x46, 0x45, 0x4e, 0x43, 0x52]); // "FENCR"
+const AT_REST_MAGIC: Bytes = new Uint8Array([0x54, 0x52, 0x45, 0x4e, 0x43]); // "TRENC"
 const FENCR_VERSION = 0x01;
 const SALT_LENGTH = 16;
 const NONCE_PREFIX_LENGTH = 8;
@@ -56,6 +57,28 @@ export interface FencrResult {
 export interface EncryptFileOptions {
   /** Chunk size (bytes) the file is split into before per-chunk AES-GCM. */
   chunkSize?: number;
+}
+
+export type EncryptedBlobContainer = "FENCR" | "TRENC";
+
+function hasMagic(bytes: Uint8Array, magic: Uint8Array): boolean {
+  return bytes.length >= magic.length && magic.every((byte, index) => bytes[index] === byte);
+}
+
+/**
+ * Identify an encrypted object before it is handed to a browser renderer.
+ *
+ * A PDF iframe, image element and media player cannot decrypt either Transform
+ * container format. Reading only the five-byte magic keeps the check cheap for
+ * very large files.
+ */
+export async function encryptedBlobContainer(
+  blob: Blob,
+): Promise<EncryptedBlobContainer | null> {
+  const prefix = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+  if (hasMagic(prefix, FENCR_MAGIC)) return "FENCR";
+  if (hasMagic(prefix, AT_REST_MAGIC)) return "TRENC";
+  return null;
 }
 
 /** Encode raw bytes as a base64 string (browser + Node safe). */

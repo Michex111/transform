@@ -92,6 +92,69 @@ def test_iter_decrypted_object_decrypts_ciphertext() -> None:
     assert storage.last_response.closed
 
 
+def test_iter_decrypted_object_decrypts_fencr_with_data_key() -> None:
+    """Browser FENCR containers are decrypted instead of treated as plaintext."""
+    service = _make_service()
+    data_key = b"\x42" * 32
+    salt = bytes(range(1, 17))
+    nonce_prefix = b"\xaa" * 8
+    chunk_size = 16
+    plaintext = b"hello world, hello again, more data"
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    file_key = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        info=b"transform-client-v1:enc",
+    ).derive(data_key)
+    cipher = AESGCM(file_key)
+    header = b"FENCR" + b"\x01" + chunk_size.to_bytes(4, "big") + salt + nonce_prefix
+    body = b"".join(
+        cipher.encrypt(
+            nonce_prefix + index.to_bytes(4, "big"),
+            plaintext[offset:offset + chunk_size],
+            b"transform-client-v1",
+        )
+        for index, offset in enumerate(range(0, len(plaintext), chunk_size))
+    )
+    storage = FakeStreamingStorage(header + body)
+
+    async def _run() -> bytes:
+        chunks = []
+        async for chunk in iter_decrypted_object(
+            storage,
+            "input.enc",
+            service,
+            "7",
+            fencr_data_key=data_key,
+        ):
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    assert asyncio.run(_run()) == plaintext
+    assert storage.last_response is not None
+    assert storage.last_response.closed
+
+
+def test_iter_decrypted_object_rejects_fencr_without_data_key() -> None:
+    service = _make_service()
+    storage = FakeStreamingStorage(b"FENCR" + bytes(100))
+
+    async def _run() -> None:
+        async for _ in iter_decrypted_object(storage, "input.enc", service, "7"):
+            pass
+
+    with pytest.raises(RuntimeError, match="without its data key"):
+        asyncio.run(_run())
+
+    assert storage.last_response is not None
+    assert storage.last_response.closed
+
+
 def test_iter_decrypted_object_closes_response_on_error() -> None:
     service = _make_service()
     # Real ciphertext for user "7", decrypted as a different user → InvalidTag.

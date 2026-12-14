@@ -1,6 +1,10 @@
 import { downloadFromUrl, isTrustedDownloadUrl, saveBlob } from '@/lib/download'
 import { createRequestCache } from '@/lib/requestCache'
-import { encryptFileToFencr, fencrDataKeyToBase64 } from '@/lib/fencr'
+import {
+  encryptedBlobContainer,
+  encryptFileToFencr,
+  fencrDataKeyToBase64,
+} from '@/lib/fencr'
 import { joinValidationMessages, validationErrorsFrom } from '@/lib/apiErrors'
 import { readSseStream } from '@/lib/sse'
 import {
@@ -1285,14 +1289,25 @@ export class ApiClient {
     if (isTrustedDownloadUrl(download_url)) {
       const res = await fetch(download_url)
       if (!res.ok) throw new Error(`Download failed (${res.status})`)
-      return res.blob()
+      const blob = await res.blob()
+      if (!(await encryptedBlobContainer(blob))) return blob
     }
 
     // Relative path, or a scheme we refuse to hand to the browser: stream it
-    // through the API, which authenticates and decrypts.
+    // through the API, which authenticates and decrypts. A stale or
+    // misconfigured API can also return a presigned URL for an encrypted
+    // object; after detecting its container magic above, retry through this
+    // endpoint instead of handing ciphertext to a preview or cache.
     const res = await this.authedFetch(resolveServerPath(this.getFileStreamUrl(fileId)))
     if (!res.ok) throw new Error(`Download failed (${res.status})`)
-    return res.blob()
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) {
+      throw new Error(
+        `This ${container} encrypted file could not be decrypted for preview. Please try again later.`,
+      )
+    }
+    return blob
   }
 
   /**
@@ -1330,7 +1345,8 @@ export class ApiClient {
     if (isTrustedDownloadUrl(url)) {
       const res = await fetch(url)
       if (!res.ok) throw new Error(`Could not read that file (${res.status})`)
-      return { blob: await res.blob(), filename }
+      const blob = await res.blob()
+      if (!(await encryptedBlobContainer(blob))) return { blob, filename }
     }
 
     // A relative streaming path is used as-is; an absolute URL we refuse to
@@ -1338,7 +1354,14 @@ export class ApiClient {
     const path = ABSOLUTE_URL.test(url) ? this.getJobDownloadUrl(jobId) : url
     const res = await this.authedFetch(resolveServerPath(path))
     if (!res.ok) throw new Error(`Could not read that file (${res.status})`)
-    return { blob: await res.blob(), filename }
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) {
+      throw new Error(
+        `This ${container} encrypted conversion output could not be decrypted. Please try again later.`,
+      )
+    }
+    return { blob, filename }
   }
 
   /**

@@ -4,6 +4,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { useToast } from "@/auth/ToastContext";
 import { Modal } from "@/components/Modal";
 import { Button, Skeleton } from "@/components/ui";
+import { encryptedBlobContainer } from "@/lib/fencr";
 import {
   isTextPreviewOversize,
   previewKind,
@@ -11,7 +12,12 @@ import {
   previewUnavailableMessage,
   type PreviewKind,
 } from "@/lib/filePreview";
-import { cachePreview, getCachedPreview, previewCacheKey } from "@/lib/previewCache";
+import {
+  cachePreview,
+  dropCachedPreview,
+  getCachedPreview,
+  previewCacheKey,
+} from "@/lib/previewCache";
 
 /** What the modal has to show once the bytes have arrived. */
 type Loaded =
@@ -151,17 +157,31 @@ export function FilePreviewModal({
 
         let blob: Blob;
         let fileName: string;
-        if (cached) {
+        if (cached && !(await encryptedBlobContainer(cached.blob))) {
           blob = cached.blob;
           fileName = cached.fileName;
-        } else if (targetKind === "library") {
-          blob = await client.fetchLibraryFileBlob(targetId);
-          fileName = targetFileName ?? "";
-          cachePreview(cacheKey, { blob, fileName });
         } else {
-          const output = await client.fetchConversionOutput(targetId);
-          blob = output.blob;
-          fileName = output.filename;
+          // Entries written by older bundles may contain TRENC/FENCR bytes.
+          // Drop them and make the authenticated API fetch path produce fresh,
+          // decrypted bytes rather than turning one bad preview into a
+          // session-long poison pill.
+          if (cached) dropCachedPreview(cacheKey);
+
+          if (targetKind === "library") {
+            blob = await client.fetchLibraryFileBlob(targetId);
+            fileName = targetFileName ?? "";
+          } else {
+            const output = await client.fetchConversionOutput(targetId);
+            blob = output.blob;
+            fileName = output.filename;
+          }
+
+          const container = await encryptedBlobContainer(blob);
+          if (container) {
+            throw new Error(
+              `This ${container} encrypted file could not be decrypted for preview.`,
+            );
+          }
           cachePreview(cacheKey, { blob, fileName });
         }
         if (cancelled) return;

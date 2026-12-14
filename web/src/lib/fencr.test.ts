@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  encryptedBlobContainer,
   fencrEncrypt,
   bytesToBase64,
   FENCR_MAGIC,
@@ -79,5 +80,18 @@ describe("FENCR golden vector (byte-identical to Python)", () => {
     // The header resolves to exactly the golden blob's leading 34 bytes.
     const golden = new Uint8Array(atob(EXPECTED_FULL_BLOB_B64).split("").map((c) => c.charCodeAt(0)));
     expect(Array.from(bytes.slice(0, 34))).toEqual(Array.from(golden.slice(0, 34)));
+  });
+});
+
+describe("encryptedBlobContainer", () => {
+  it.each([
+    ["FENCR", new Blob([FENCR_MAGIC, new Uint8Array([1, 2, 3])])],
+    ["TRENC", new Blob([new Uint8Array([0x54, 0x52, 0x45, 0x4e, 0x43])])],
+  ] as const)("detects %s containers without reading the whole blob", async (kind, blob) => {
+    await expect(encryptedBlobContainer(blob)).resolves.toBe(kind);
+  });
+
+  it("returns null for plaintext bytes", async () => {
+    await expect(encryptedBlobContainer(new Blob(["%PDF-1.7"]))).resolves.toBeNull();
   });
 });

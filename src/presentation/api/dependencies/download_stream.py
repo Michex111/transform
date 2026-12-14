@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from src.infrastructure.adapters.security.encryption import (
+    _FENCR_MAGIC,
     FileEncryptionService,
     _STREAM_HEADER_LEN,
     _STREAM_MAGIC,
@@ -20,6 +21,7 @@ async def iter_decrypted_object(
     key: str,
     encryption_service: FileEncryptionService | None,
     user_id: str,
+    fencr_data_key: bytes | None = None,
 ) -> AsyncGenerator[bytes]:
     """
     Stream a stored object while decrypting it chunk by chunk.
@@ -38,6 +40,9 @@ async def iter_decrypted_object(
         key: Object key in the bucket.
         encryption_service: Encryption service holding the master key.
         user_id: Owner id used to derive the per-user decryption key.
+        fencr_data_key: Raw browser-upload key when the object can be a FENCR
+            container. It is supplied by routes that can recover the wrapped
+            key from job metadata.
     """
     response: Any = await asyncio.to_thread(storage.get_object_stream, key)
     try:
@@ -50,23 +55,8 @@ async def iter_decrypted_object(
         # previously we always tried to decrypt them, which raised a bad-header
         # error and returned an empty body (0-byte downloads).
         head = await asyncio.to_thread(_read, _STREAM_HEADER_LEN)
-        if head[:len(_STREAM_MAGIC)] != _STREAM_MAGIC:
-            # Plaintext object: yield the bytes we already read, then stream the rest.
-            if head:
-                yield head
-            while True:
-                chunk = await asyncio.to_thread(_read, 1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-            return
-
-        if encryption_service is None:
-            raise RuntimeError("Encrypted output cannot be downloaded without an encryption key.")
-
-        # Ciphertext: serve the already-read header bytes to the first
-        # read_chunk call so the decrypt iterator gets the full header, then
-        # stream the remaining ciphertext from the response.
+        # Both decryptors need the header again. Serve the already-read bytes
+        # through the first callback, then continue reading from object storage.
         deferred = head
 
         def _peeked_read(n: int) -> bytes:
@@ -77,9 +67,33 @@ async def iter_decrypted_object(
             chunk = _read(n)
             return chunk if chunk is not None else b""
 
+        if head[:len(_FENCR_MAGIC)] == _FENCR_MAGIC:
+            if encryption_service is None or fencr_data_key is None:
+                raise RuntimeError(
+                    "Client-encrypted file cannot be downloaded without its data key."
+                )
+            iterator = encryption_service.iter_decrypt_fencr(
+                _peeked_read, fencr_data_key
+            )
+        elif head[:len(_STREAM_MAGIC)] == _STREAM_MAGIC:
+            if encryption_service is None:
+                raise RuntimeError(
+                    "Encrypted output cannot be downloaded without an encryption key."
+                )
+            iterator = encryption_service.iter_decrypt(_peeked_read, user_id)
+        else:
+            # Plaintext object: yield the bytes we already read, then stream the rest.
+            if head:
+                yield head
+            while True:
+                chunk = await asyncio.to_thread(_read, 1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+            return
+
         # Drive the synchronous decrypt generator one chunk at a time inside a
         # worker thread so AES-GCM decryption never blocks the event loop.
-        iterator = encryption_service.iter_decrypt(_peeked_read, user_id)
         while True:
             chunk = await asyncio.to_thread(next, iterator, None)
             if chunk is None:

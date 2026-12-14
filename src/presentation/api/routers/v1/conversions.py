@@ -663,6 +663,11 @@ async def download_conversion_output(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job output not found")
 
     actor_key = str(job.user_id)
+    fencr_data_key = None
+    if job.client_encrypted and job.data_key_wrapped:
+        fencr_data_key = encryption_service.decrypt_file(
+            bytes.fromhex(job.data_key_wrapped), actor_key
+        )
     # Forensics/evidence trail required by docs/security/backup-recovery.md
     # ("a data_access event on a test download").
     log_data_access(
@@ -672,7 +677,13 @@ async def download_conversion_output(
         job_id=job.job_id,
     )
     return StreamingResponse(
-        iter_decrypted_object(storage, job.output_file, encryption_service, actor_key),
+        iter_decrypted_object(
+            storage,
+            job.output_file,
+            encryption_service,
+            actor_key,
+            fencr_data_key=fencr_data_key,
+        ),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": content_disposition_attachment(

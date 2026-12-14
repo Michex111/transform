@@ -332,10 +332,22 @@ async def download_conversion_output(
         )
         return RedirectResponse(url=download_url, status_code=status.HTTP_302_FOUND)
 
+    fencr_data_key = None
+    if job.client_encrypted and job.data_key_wrapped:
+        fencr_data_key = encryption_service.decrypt_file(
+            bytes.fromhex(job.data_key_wrapped), "guest"
+        )
+
     # Encryption enabled → decrypt on the fly with the fixed "guest" actor key
     # (the job's user_id is None).
     return StreamingResponse(
-        iter_decrypted_object(storage, job.output_file, encryption_service, "guest"),
+        iter_decrypted_object(
+            storage,
+            job.output_file,
+            encryption_service,
+            "guest",
+            fencr_data_key=fencr_data_key,
+        ),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": content_disposition_attachment(

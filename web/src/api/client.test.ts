@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const ABSOLUTE_API_BASE = "https://transform-api-7b3g.onrender.com/api";
 
 const fencrMocks = vi.hoisted(() => ({
+  encryptedBlobContainer: vi.fn(
+    async (): Promise<"FENCR" | "TRENC" | null> => null,
+  ),
   encryptFileToFencr: vi.fn(),
   fencrDataKeyToBase64: vi.fn(),
 }));
@@ -28,6 +31,7 @@ async function loadClient(apiBase?: string) {
 }
 
 afterEach(() => {
+  fencrMocks.encryptedBlobContainer.mockReset().mockResolvedValue(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetModules();
@@ -646,6 +650,57 @@ describe("fetchConversionOutput", () => {
     const blob = await api.fetchConversionOutputBlob("job-1");
 
     expect(blob).toBe(ZIP_BYTES);
+  });
+});
+
+describe("fetchLibraryFileBlob", () => {
+  it("falls back to the authenticated stream when a presigned URL returns ciphertext", async () => {
+    const encrypted = new Blob(["FENCR encrypted bytes"]);
+    const plaintext = new Blob(["%PDF-1.7 plaintext"]);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/files/file-1/download") {
+        return jsonResponse(200, {
+          download_url: "https://storage.example/file-1?signature=abc",
+          expires_in_seconds: 900,
+        });
+      }
+      if (url.startsWith("https://storage.example/")) return blobResponse(encrypted);
+      if (url === "/api/v1/files/file-1/stream") return blobResponse(plaintext);
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    fencrMocks.encryptedBlobContainer
+      .mockResolvedValueOnce("FENCR")
+      .mockResolvedValueOnce(null);
+    vi.stubGlobal("fetch", fetchMock);
+    stubLocalStorage();
+
+    const { api } = await loadClient();
+    const result = await api.fetchLibraryFileBlob("file-1");
+
+    expect(result).toBe(plaintext);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/files/file-1/stream");
+  });
+
+  it("rejects ciphertext from the streaming endpoint instead of caching it", async () => {
+    const encrypted = new Blob(["TRENC encrypted bytes"]);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/files/file-1/download") {
+        return jsonResponse(200, {
+          download_url: "/api/v1/files/file-1/stream",
+          expires_in_seconds: 900,
+        });
+      }
+      return blobResponse(encrypted);
+    });
+    fencrMocks.encryptedBlobContainer.mockResolvedValue("TRENC");
+    vi.stubGlobal("fetch", fetchMock);
+    stubLocalStorage();
+
+    const { api } = await loadClient();
+    await expect(api.fetchLibraryFileBlob("file-1")).rejects.toThrow(
+      "TRENC encrypted file could not be decrypted",
+    );
   });
 });
 
