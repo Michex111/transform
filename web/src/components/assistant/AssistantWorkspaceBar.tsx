@@ -126,7 +126,7 @@ export function AssistantWorkspaceBar({
       )}
 
       {!workspaceId && (
-        <span id="assistant-workspace-hint" className="text-muted">
+        <span id="assistant-workspace-hint" className="hidden text-muted sm:inline">
           The assistant will ask which workspace to use before running code.
         </span>
       )}
