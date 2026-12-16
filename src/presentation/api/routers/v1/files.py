@@ -30,7 +30,10 @@ from src.infrastructure.adapters.storage.sanitize import (
 )
 from src.infrastructure.logging.audit import log_data_access
 from src.presentation.api.dependencies.auth_dependencies import CurrentUser
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    prepare_decrypted_object,
+)
 from src.presentation.api.http_headers import content_disposition_attachment
 from src.presentation.api.dependencies.service_dependencies import (
     get_conversion_repository,
@@ -573,8 +576,24 @@ async def stream_file(
         resource="library_file",
         file_id=file_id,
     )
+    # A FENCR file keeps its wrapped data key on the file row, so it can still
+    # be decrypted after the conversion job that produced it is gone. The
+    # streaming helper unwraps it only once the stored object is detected as a
+    # FENCR container; a TRENC/plaintext object never touches the old key.
+    try:
+        stream = await prepare_decrypted_object(
+            storage,
+            row.file_key,
+            encryption_service,
+            str(current_user.id),
+            fencr_data_key_wrapped=getattr(row, "data_key_wrapped", None),
+        )
+    except DownloadDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
     return StreamingResponse(
-        iter_decrypted_object(storage, row.file_key, encryption_service, str(current_user.id)),
+        stream,
         media_type=_stream_media_type(row.file_name, row.mime_type),
         headers={
             # The name is user-supplied (upload or rename), so it is encoded

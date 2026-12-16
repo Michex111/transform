@@ -63,13 +63,15 @@ class FakeFileRepo:
         self.locked_users: list[int] = []
 
     async def save(self, *, user_id, file_key, file_name, file_size_bytes,
-                   mime_type, file_extension="", folder_id=None, expires_at=None) -> str:
+                   mime_type, file_extension="", folder_id=None, expires_at=None,
+                   data_key_wrapped=None) -> str:
         self._seq += 1
         file_id = f"f{self._seq}"
         self.files[file_id] = UserFileModel(
             id=file_id, user_id=user_id, folder_id=folder_id, file_key=file_key,
             file_name=file_name, file_extension=file_extension,
             file_size_bytes=file_size_bytes, mime_type=mime_type,
+            data_key_wrapped=data_key_wrapped,
         )
         return file_id
 
@@ -502,6 +504,14 @@ def test_complete_upload_saves_record(service, file_repo, storage) -> None:
     assert row.file_name == "abc.pdf"  # fallback to object key basename
     assert row.file_extension == "pdf"  # derived from the object key
     assert row.folder_id is None
+
+
+def test_complete_upload_persists_wrapped_data_key(service, file_repo, storage) -> None:
+    storage.sizes["uploads/abc.pdf"] = 1234
+    file_id = _run(
+        service.complete_upload(1, _session(), data_key_wrapped="wrapped-key")
+    )
+    assert file_repo.files[file_id].data_key_wrapped == "wrapped-key"
 
 
 def test_complete_upload_prefers_session_extension(service, file_repo, storage) -> None:

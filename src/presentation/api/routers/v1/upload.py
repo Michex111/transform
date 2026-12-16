@@ -153,20 +153,27 @@ async def verify_upload_session(
 		if session.user_id is not None and session.user_id != str(current_user.id):
 			raise UploadSessionNotFoundError("Upload session not found")
 
+		# Resolve the originating job first so a FENCR conversion input can carry
+		# its wrapped data key onto the library file record. Ownership is checked
+		# before anything is persisted or copied: a foreign job must not leak its
+		# key onto the caller's file (nor be re-pointed at this upload).
+		job = None
+		if job_id is not None:
+			job = await conversion_service.get_conversion_job(job_id)
+			if job is not None:
+				job = assert_job_owner(job, current_user.id)
+
 		# Enforce the per-file cap and the storage quota, then persist the file
 		# record. A rejection here also removes the object, so a refused upload
 		# leaves no orphan behind. The returned id is echoed on the session so
 		# the SPA can link straight to the new file without re-listing.
-		session.file_id = await file_service.complete_upload(current_user.id, session)
+		session.file_id = await file_service.complete_upload(
+			current_user.id,
+			session,
+			data_key_wrapped=getattr(job, "data_key_wrapped", None) if job is not None else None,
+		)
 
-		if job_id is None:
-			return session
-		job = await conversion_service.get_conversion_job(job_id)
 		if job is not None:
-			# The job must belong to the caller: without this check any
-			# authenticated user could re-point and re-enqueue another user's
-			# (or an ownerless guest) job via the job_id query param.
-			job = assert_job_owner(job, current_user.id)
 			# Point the job at the object key that was actually uploaded so the
 			# worker reads the correct file.
 			job.object_key = session.object_key

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  encryptedBlobContainer,
   fencrEncrypt,
   bytesToBase64,
   FENCR_MAGIC,
@@ -79,5 +80,54 @@ describe("FENCR golden vector (byte-identical to Python)", () => {
     // The header resolves to exactly the golden blob's leading 34 bytes.
     const golden = new Uint8Array(atob(EXPECTED_FULL_BLOB_B64).split("").map((c) => c.charCodeAt(0)));
     expect(Array.from(bytes.slice(0, 34))).toEqual(Array.from(golden.slice(0, 34)));
+  });
+});
+
+describe("encryptedBlobContainer", () => {
+  const AT_REST_MAGIC = new Uint8Array([0x54, 0x52, 0x45, 0x4e, 0x43]); // "TRENC"
+
+  function containerHeader(
+    magic: Uint8Array,
+    version = 0x01,
+    chunkSize = CHUNK_SIZE,
+  ): Blob {
+    const header = new Uint8Array(34);
+    header.set(magic, 0);
+    header[5] = version;
+    new DataView(header.buffer).setUint32(6, chunkSize, false);
+    return new Blob([header]);
+  }
+
+  it.each([
+    ["FENCR", containerHeader(FENCR_MAGIC)],
+    ["TRENC", containerHeader(AT_REST_MAGIC)],
+  ] as const)("detects %s containers without reading the whole blob", async (kind, blob) => {
+    await expect(encryptedBlobContainer(blob)).resolves.toBe(kind);
+  });
+
+  it("returns null for plaintext bytes", async () => {
+    await expect(encryptedBlobContainer(new Blob(["%PDF-1.7"]))).resolves.toBeNull();
+  });
+
+  it.each([
+    "TRENCH safety plan \n" + "x".repeat(64),
+    "FENCR safety plan \n" + "x".repeat(64),
+  ])("does not classify plaintext starting with a container magic (%s)", async (text) => {
+    await expect(encryptedBlobContainer(new Blob([text]))).resolves.toBeNull();
+  });
+
+  it("rejects a bad version, zero chunk size, or truncated header", async () => {
+    await expect(
+      encryptedBlobContainer(containerHeader(FENCR_MAGIC, 0x02)),
+    ).resolves.toBeNull();
+    await expect(
+      encryptedBlobContainer(containerHeader(AT_REST_MAGIC, 0x02)),
+    ).resolves.toBeNull();
+    await expect(
+      encryptedBlobContainer(containerHeader(FENCR_MAGIC, 0x01, 0)),
+    ).resolves.toBeNull();
+    await expect(
+      encryptedBlobContainer(new Blob([FENCR_MAGIC, new Uint8Array([1, 2, 3])])),
+    ).resolves.toBeNull();
   });
 });

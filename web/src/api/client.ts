@@ -1,6 +1,10 @@
-import { downloadFromUrl, isTrustedDownloadUrl, saveBlob } from '@/lib/download'
+import { isTrustedDownloadUrl, saveBlob } from '@/lib/download'
 import { createRequestCache } from '@/lib/requestCache'
-import { encryptFileToFencr, fencrDataKeyToBase64 } from '@/lib/fencr'
+import {
+  encryptedBlobContainer,
+  encryptFileToFencr,
+  fencrDataKeyToBase64,
+} from '@/lib/fencr'
 import { joinValidationMessages, validationErrorsFrom } from '@/lib/apiErrors'
 import { readSseStream } from '@/lib/sse'
 import {
@@ -1021,32 +1025,60 @@ export class ApiClient {
   }
 
   /**
-   * Stream a server-relative path to a browser download.
+   * Reject an encrypted container returned by a download path instead of
+   * saving ciphertext to the user's disk.
+   */
+  private static encryptedDownloadError(container: "FENCR" | "TRENC"): Error {
+    return new Error(
+      `This ${container} encrypted file could not be decrypted for download. Please try again later.`,
+    )
+  }
+
+  /**
+   * Fetch bytes from a server-relative streaming path, rejecting ciphertext.
    *
    * `auth: false` is used by the guest flow, which authenticates with its token
    * in the query string instead of a bearer header (and so must not turn the
    * request into a credentialed one).
    */
-  private async saveStreamedDownload(
+  private async fetchStreamedDownload(
     path: string,
-    filename: string,
     { query = '', auth = true }: { query?: string; auth?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<Blob> {
     const url = `${resolveServerPath(path)}${query}`
     const res = auth ? await this.authedFetch(url) : await fetch(url)
     if (!res.ok) throw new Error(`Download failed (${res.status})`)
-    saveBlob(await res.blob(), filename)
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) throw ApiClient.encryptedDownloadError(container)
+    return blob
+  }
+
+  /**
+   * Stream a server-relative path to a browser download.
+   */
+  private async saveStreamedDownload(
+    path: string,
+    filename: string,
+    options: { query?: string; auth?: boolean } = {},
+  ): Promise<void> {
+    saveBlob(await this.fetchStreamedDownload(path, options), filename)
   }
 
   /**
    * Save a server-supplied download URL, preferring the pre-signed absolute URL
    * the API returned.
    *
-   * An absolute URL is only handed to the browser when its scheme is trusted
-   * (`https:`, or loopback `http:` for local dev). A rejected scheme — e.g. a
-   * plain-http URL from a misconfigured deployment — falls back to the
-   * authenticated streaming endpoint (`fallbackPath`) rather than navigating the
-   * tab to an untrusted host or failing silently.
+   * An absolute URL is only fetched when its scheme is trusted (`https:`, or
+   * loopback `http:` for local dev). A rejected scheme — e.g. a plain-http URL
+   * from a misconfigured deployment — falls back to the streaming endpoint
+   * (`fallbackPath`) rather than handing the browser an untrusted host.
+   *
+   * Even a trusted pre-signed URL is validated first: a stale or misconfigured
+   * deployment can sign a GET for an encrypted object, and handing that URL to
+   * navigation would save ciphertext without warning. The bytes are inspected
+   * for a FENCR/TRENC container and, when found, fetched through the streaming
+   * endpoint (`fallbackPath`) where the API decrypts them.
    */
   private async saveDownload(
     url: string,
@@ -1058,9 +1090,21 @@ export class ApiClient {
       await this.saveStreamedDownload(url, filename, stream)
       return
     }
-    if (!downloadFromUrl(url, filename)) {
+    if (!isTrustedDownloadUrl(url)) {
       await this.saveStreamedDownload(fallbackPath, filename, stream)
+      return
     }
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Download failed (${res.status})`)
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) {
+      // The pre-signed object is ciphertext; only the streaming endpoint can
+      // decrypt it (and authenticate the caller).
+      await this.saveStreamedDownload(fallbackPath, filename, stream)
+      return
+    }
+    saveBlob(blob, filename)
   }
 
   /**
@@ -1199,7 +1243,8 @@ export class ApiClient {
    * Download a completed guest conversion's output.
    *
    * Mirrors the authed `downloadConvertedFile` download semantics:
-   *   - A pre-signed absolute URL → navigate directly (no CORS / no token).
+   *   - A pre-signed absolute URL → fetch and verify it is not ciphertext,
+   *     falling back to the guest stream when it is (no bearer token).
    *   - A relative URL → stream via the API with the guest token appended.
    *
    * Self-healing: the worker emits the COMPLETED SSE event *before* persisting
@@ -1234,14 +1279,21 @@ export class ApiClient {
 
     const guestQuery = `?guest_token=${encodeURIComponent(job.guest_token)}`
     const guestStreamPath = `/guest/conversions/jobs/${job.job_id}/download`
+    const filename = jobOutputFilename(job)
     if (ABSOLUTE_URL.test(url) && !job.job_id) {
-      // Nothing to fall back to if the scheme is rejected.
-      if (!downloadFromUrl(url, jobOutputFilename(job))) {
+      // No job id means there is no streaming endpoint to fall back to.
+      if (!isTrustedDownloadUrl(url)) {
         throw new Error('Download failed: the download URL was rejected.')
       }
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`Download failed (${res.status})`)
+      const blob = await res.blob()
+      const container = await encryptedBlobContainer(blob)
+      if (container) throw ApiClient.encryptedDownloadError(container)
+      saveBlob(blob, filename)
       return
     }
-    await this.saveDownload(url, guestStreamPath, jobOutputFilename(job), {
+    await this.saveDownload(url, guestStreamPath, filename, {
       query: guestQuery,
       auth: false,
     })
@@ -1285,14 +1337,25 @@ export class ApiClient {
     if (isTrustedDownloadUrl(download_url)) {
       const res = await fetch(download_url)
       if (!res.ok) throw new Error(`Download failed (${res.status})`)
-      return res.blob()
+      const blob = await res.blob()
+      if (!(await encryptedBlobContainer(blob))) return blob
     }
 
     // Relative path, or a scheme we refuse to hand to the browser: stream it
-    // through the API, which authenticates and decrypts.
+    // through the API, which authenticates and decrypts. A stale or
+    // misconfigured API can also return a presigned URL for an encrypted
+    // object; after detecting its container magic above, retry through this
+    // endpoint instead of handing ciphertext to a preview or cache.
     const res = await this.authedFetch(resolveServerPath(this.getFileStreamUrl(fileId)))
     if (!res.ok) throw new Error(`Download failed (${res.status})`)
-    return res.blob()
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) {
+      throw new Error(
+        `This ${container} encrypted file could not be decrypted for preview. Please try again later.`,
+      )
+    }
+    return blob
   }
 
   /**
@@ -1330,7 +1393,8 @@ export class ApiClient {
     if (isTrustedDownloadUrl(url)) {
       const res = await fetch(url)
       if (!res.ok) throw new Error(`Could not read that file (${res.status})`)
-      return { blob: await res.blob(), filename }
+      const blob = await res.blob()
+      if (!(await encryptedBlobContainer(blob))) return { blob, filename }
     }
 
     // A relative streaming path is used as-is; an absolute URL we refuse to
@@ -1338,7 +1402,14 @@ export class ApiClient {
     const path = ABSOLUTE_URL.test(url) ? this.getJobDownloadUrl(jobId) : url
     const res = await this.authedFetch(resolveServerPath(path))
     if (!res.ok) throw new Error(`Could not read that file (${res.status})`)
-    return { blob: await res.blob(), filename }
+    const blob = await res.blob()
+    const container = await encryptedBlobContainer(blob)
+    if (container) {
+      throw new Error(
+        `This ${container} encrypted conversion output could not be decrypted. Please try again later.`,
+      )
+    }
+    return { blob, filename }
   }
 
   /**

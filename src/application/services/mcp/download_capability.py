@@ -74,6 +74,11 @@ class DownloadTarget:
     grant_id: str
     file_name: str | None = None
     file_id: str | None = None
+    #: Wrapped FENCR data key for a client-encrypted library file target.
+    #: Conversion outputs are worker-written TRENC, so a job target
+    #: deliberately carries no key (the job's wrapped key belongs to its FENCR
+    #: input and may be undecryptable after master-key rotation).
+    data_key_wrapped: str | None = None
 
 
 class MCPDownloadCapabilities:
@@ -196,6 +201,7 @@ class MCPDownloadCapabilities:
                 grant_id=grant.id,
                 file_name=getattr(row, "file_name", None),
                 file_id=getattr(row, "id", file_id),
+                data_key_wrapped=getattr(row, "data_key_wrapped", None),
             )
 
         job = await self._conversions.get_conversion_job(job_id or "")

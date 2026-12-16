@@ -95,7 +95,8 @@ class SQLUserFileRepository:
                    file_size_bytes: int, mime_type: str,
                    file_extension: str = "",
                    folder_id: str | None = None,
-                   expires_at: datetime | None = None) -> str:
+                   expires_at: datetime | None = None,
+                   data_key_wrapped: str | None = None) -> str:
         """Create a new file record. Returns the new file ID."""
         file_id = str(uuid.uuid4())
         record = UserFileModel(
@@ -107,6 +108,7 @@ class SQLUserFileRepository:
             file_extension=normalize_extension(file_extension),
             file_size_bytes=file_size_bytes,
             mime_type=mime_type,
+            data_key_wrapped=data_key_wrapped,
             created_at=datetime.now(UTC),
             expires_at=expires_at,
         )

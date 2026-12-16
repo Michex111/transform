@@ -60,6 +60,18 @@ def test_plaintext_object_is_returned_unchanged() -> None:
     asyncio.run(_run())
 
 
+def test_plaintext_starting_with_trenc_prefix_is_returned_unchanged() -> None:
+    """A plaintext document starting with TRENC must not be treated as ciphertext."""
+
+    async def _run() -> None:
+        payload = b"TRENCH safety plan\n" + b"x" * 80
+        store = _Store({"k": payload})
+        reader = DecryptingObjectReader(storage=store, encryption_service=_service())
+        assert await reader.read_object("k", user_id="7") == payload
+
+    asyncio.run(_run())
+
+
 def test_encrypted_object_is_decrypted() -> None:
     """The regression: this used to come back as TRENC ciphertext."""
 

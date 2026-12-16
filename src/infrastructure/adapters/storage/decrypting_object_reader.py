@@ -13,8 +13,8 @@ returns whatever it was given, and because ``upload_file`` writes PLAINTEXT
 The rule here mirrors ``presentation/api/dependencies/download_stream.py``, which
 is what the REST download path uses and which already solved this:
 
-* no ``TRENC`` magic  → the object is plaintext (a direct upload); pass it through
-* ``TRENC`` magic     → decrypt it with the owner's key
+* not a plausible ``TRENC`` v1 header → plaintext (a direct upload); pass through
+* plausible ``TRENC`` v1 header       → decrypt it with the owner's key
 
 Keeping the decision in one place and in the infrastructure layer means the MCP
 surface never learns about the encryption format, and cannot drift from the
@@ -26,13 +26,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Protocol
 
-logger = logging.getLogger(__name__)
+from src.infrastructure.adapters.security.encryption import has_trenc_header
 
-#: The at-rest ciphertext magic. Duplicated from
-#: ``infrastructure/adapters/security/encryption.py`` (``_STREAM_MAGIC``) rather
-#: than imported: reading it from a private name there would couple this module
-#: to that one's internals, and the value is a frozen on-disk format marker.
-_STREAM_MAGIC = b"TRENC"
+logger = logging.getLogger(__name__)
 
 #: How much larger than the plaintext limit the ciphertext may be. The format is
 #: a small fixed header plus a per-chunk authentication tag, so the overhead is a
@@ -127,7 +123,7 @@ class DecryptingObjectReader:
         )
         raw = await self._storage.read_object(object_key, max_bytes=read_limit)
 
-        if self._encryption is None or not raw.startswith(_STREAM_MAGIC):
+        if self._encryption is None or not has_trenc_header(raw):
             # Plaintext (a direct upload, or a deployment without at-rest
             # encryption). Truncate to the caller's limit, which is the behaviour
             # the toolbox's size check is written against.

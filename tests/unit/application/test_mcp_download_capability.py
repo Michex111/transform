@@ -48,7 +48,9 @@ class Fixture:
             input_file="input.docx", object_key="input/key", output_file="output/key.pdf",
             user_id=7, status=JobStatus.COMPLETED,
         )
-        self.row: SimpleNamespace | None = SimpleNamespace(folder_id="child")
+        self.row: SimpleNamespace | None = SimpleNamespace(
+            folder_id="child", data_key_wrapped="wrapped-file-key"
+        )
         self.subtree = {"bound", "child"}
         self.service = MCPDownloadCapabilities(
             grants=self, conversions=self, files=self, folders=self,
@@ -70,6 +72,7 @@ class Fixture:
         return SimpleNamespace(
             id="file", user_id=7, file_key="file/key.pdf",
             file_name="report.pdf", folder_id="child",
+            data_key_wrapped="wrapped-file-key",
         )
 
     async def resolve_folder_scope(self, user_id, folder_id):
@@ -182,6 +185,17 @@ def test_cannot_issue_for_inaccessible_job(change: str) -> None:
     asyncio.run(run())
 
 
+def test_a_conversion_link_does_not_carry_the_input_fencr_key() -> None:
+    async def run():
+        f = Fixture()
+        f.job.data_key_wrapped = "wrapped-input-key"
+        target = await f.service.redeem(await f.issue())
+        assert target.job_id == "job"
+        assert target.data_key_wrapped is None
+
+    asyncio.run(run())
+
+
 def test_a_drive_file_link_authorizes_and_redeems() -> None:
     """C3: the same capability mechanism works for a Drive file, not just a job."""
 
@@ -194,5 +208,6 @@ def test_a_drive_file_link_authorizes_and_redeems() -> None:
         assert target.output_key == "file/key.pdf"
         assert target.file_name == "report.pdf"
         assert target.job_id is None
+        assert target.data_key_wrapped == "wrapped-file-key"
 
     asyncio.run(run())
