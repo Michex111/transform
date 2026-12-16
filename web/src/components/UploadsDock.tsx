@@ -75,6 +75,11 @@ export function UploadsDock() {
   // the user a few seconds to see the result, then remove the row and allow
   // the dock to slide away. Failed and canceled uploads remain until the user
   // dismisses them so retry/error information cannot disappear unexpectedly.
+  //
+  // Never remove a row (or, when it is the last one, the whole dock) while
+  // keyboard focus is inside it: unmounting the focused control drops focus to
+  // the document and strands the user. The timer re-arms itself while focus is
+  // inside, so dismissal resumes once focus leaves.
   useEffect(() => {
     const completed = new Set(
       uploads.filter((upload) => upload.status === "done").map((upload) => upload.id),
@@ -88,7 +93,15 @@ export function UploadsDock() {
 
     for (const id of completed) {
       if (autoDismissTimers.current.has(id)) continue;
-      const timer = window.setTimeout(() => {
+      const timer = window.setTimeout(function autoDismiss() {
+        const dock = document.getElementById(LIST_ID)?.parentElement;
+        if (dock?.contains(document.activeElement)) {
+          autoDismissTimers.current.set(
+            id,
+            window.setTimeout(autoDismiss, UPLOAD_COMPLETE_DISMISS_MS),
+          );
+          return;
+        }
         autoDismissTimers.current.delete(id);
         dismiss(id);
       }, UPLOAD_COMPLETE_DISMISS_MS);
@@ -135,9 +148,11 @@ export function UploadsDock() {
       {uploads.length > 0 && (
         <motion.div
           key="uploads-dock"
-          initial={{ opacity: 0, x: 24, y: 8 }}
-          animate={{ opacity: 1, x: 0, y: 0 }}
-          exit={{ opacity: 0, x: 32, y: 8 }}
+          // Opacity-only so the dock never translates for users who prefer
+          // reduced motion (the positional slide was not gated).
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
           transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           className="fixed right-4 bottom-[calc(4.5rem_+_env(safe-area-inset-bottom))] z-40 w-80 max-w-[calc(100vw-2rem)] md:bottom-[calc(5.75rem_+_env(safe-area-inset-bottom))] lg:bottom-[5.75rem]"
         >
