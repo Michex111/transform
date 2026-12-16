@@ -206,3 +206,70 @@ def test_prepare_decrypted_object_validates_before_streaming() -> None:
 
     assert storage.last_response is not None
     assert storage.last_response.closed
+
+
+def test_prepare_ignores_wrapped_fencr_key_for_trenc_output() -> None:
+    """A job's wrapped FENCR input key must not be unwrapped for a TRENC output.
+
+    After master-key rotation the old wrapped key raises ``InvalidToken`` under
+    the new current key, while the TRENC output remains decryptable through
+    ``previous_master_keys``.
+    """
+    from cryptography.fernet import Fernet
+
+    key_a, key_b = Fernet.generate_key(), Fernet.generate_key()
+    old_service = FileEncryptionService(master_key=key_a)
+    rotated = FileEncryptionService(master_key=key_b, previous_master_keys=[key_a])
+    plaintext = b"output written under the old master key"
+    ciphertext = old_service.encrypt_bytes(plaintext, "7")
+    storage = FakeStreamingStorage(ciphertext)
+
+    async def _run() -> bytes:
+        stream = await prepare_decrypted_object(
+            storage,
+            "output.enc",
+            rotated,
+            "7",
+            fencr_data_key_wrapped="not-even-valid-hex",
+        )
+        return b"".join([chunk async for chunk in stream])
+
+    assert asyncio.run(_run()) == plaintext
+
+
+def test_prepare_unwraps_wrapped_key_only_for_fencr_detected() -> None:
+    service = _make_service()
+    data_key = b"\x42" * 32
+    wrapped = service.encrypt_file(data_key, "7").hex()
+    plaintext = b"client encrypted payload"
+    salt = bytes(range(1, 17))
+    nonce_prefix = b"\xaa" * 8
+    chunk_size = 16
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    file_key = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=salt,
+        info=b"transform-client-v1:enc",
+    ).derive(data_key)
+    cipher = AESGCM(file_key)
+    header = b"FENCR" + b"\x01" + chunk_size.to_bytes(4, "big") + salt + nonce_prefix
+    body = b"".join(
+        cipher.encrypt(
+            nonce_prefix + index.to_bytes(4, "big"),
+            plaintext[offset:offset + chunk_size],
+            b"transform-client-v1",
+        )
+        for index, offset in enumerate(range(0, len(plaintext), chunk_size))
+    )
+    storage = FakeStreamingStorage(header + body)
+
+    async def _run() -> bytes:
+        stream = await prepare_decrypted_object(
+            storage, "file.enc", service, "7", fencr_data_key_wrapped=wrapped
+        )
+        return b"".join([chunk async for chunk in stream])
+
+    assert asyncio.run(_run()) == plaintext

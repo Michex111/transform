@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -145,6 +145,17 @@ class FileEncryptionService:
     # Key derivation
     # ------------------------------------------------------------------
 
+    def _derive_user_key(self, user_id: str, master_key: bytes | None = None) -> bytes:
+        """Derive a user's Fernet key from a master key (current by default)."""
+        master = master_key if master_key is not None else self._master_key
+        hkdf = HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=None,
+            info=user_id.encode("utf-8"),
+        )
+        return urlsafe_b64encode(hkdf.derive(master))
+
     def derive_user_key(self, user_id: str) -> bytes:
         """
         Derive a user-specific Fernet key from the master key using HKDF.
@@ -155,13 +166,7 @@ class FileEncryptionService:
         Returns:
             base64-encoded 32-byte key suitable for Fernet.
         """
-        hkdf = HKDF(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=None,
-            info=user_id.encode("utf-8"),
-        )
-        return urlsafe_b64encode(hkdf.derive(self._master_key))
+        return self._derive_user_key(user_id)
 
     def _build_aad(self, user_id: str) -> bytes:
         """Build the authenticated associated data binding ciphertext to a user.
@@ -217,9 +222,15 @@ class FileEncryptionService:
         Returns:
             Decrypted plaintext bytes.
         """
-        user_key = self.derive_user_key(user_id)
-        f = Fernet(user_key)
-        return f.decrypt(ciphertext)
+        last_error: InvalidToken | None = None
+        for master in [self._master_key, *self._previous_master_keys]:
+            f = Fernet(self._derive_user_key(user_id, master))
+            try:
+                return f.decrypt(ciphertext)
+            except InvalidToken as exc:
+                last_error = exc
+        assert last_error is not None
+        raise last_error
 
     # ------------------------------------------------------------------
     # Streaming (AES-256-GCM) API — safe for large files

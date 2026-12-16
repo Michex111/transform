@@ -335,11 +335,11 @@ async def download_conversion_output(
         )
         return RedirectResponse(url=download_url, status_code=status.HTTP_302_FOUND)
 
+    # The worker always writes TRENC outputs (a job's wrapped key belongs to
+    # its FENCR input), so downloading the output must not eagerly unwrap it:
+    # after master-key rotation that input key can fail InvalidToken while the
+    # TRENC output is still decryptable with previous keys.
     fencr_data_key = None
-    if job.client_encrypted and job.data_key_wrapped:
-        fencr_data_key = encryption_service.decrypt_file(
-            bytes.fromhex(job.data_key_wrapped), "guest"
-        )
 
     # Encryption enabled → decrypt on the fly with the fixed "guest" actor key
     # (the job's user_id is None).

@@ -511,6 +511,44 @@ def test_guest_download_streams_decrypted_output_when_encryption_enabled() -> No
     assert response.headers["content-disposition"].startswith("attachment")
 
 
+def test_guest_download_does_not_unwrap_old_input_key_for_trenc_output() -> None:
+    """Master-key rotation must not break an output whose input key is stale.
+
+    The job's wrapped key belongs to its FENCR input; the worker wrote a TRENC
+    output decryptable with the previous master key. Downloading it must not
+    eagerly unwrap the old input key under the current key.
+    """
+    from cryptography.fernet import Fernet
+
+    key_a, key_b = Fernet.generate_key(), Fernet.generate_key()
+    old_service = FileEncryptionService(master_key=key_a)
+    rotated = FileEncryptionService(master_key=key_b, previous_master_keys=[key_a])
+    plaintext = b"guest output from rotated key"
+    ciphertext = old_service.encrypt_bytes(plaintext, "guest")
+    job = _completed_job()
+    job.client_encrypted = True
+    job.data_key_wrapped = old_service.encrypt_file(b"\x42" * 32, "guest").hex()
+
+    with create_guest_test_client() as client:
+        client.app.dependency_overrides[get_encryption_service] = lambda: rotated  # type: ignore[attr-defined]
+        client.app.dependency_overrides[get_minio_download_adapter] = (  # type: ignore[attr-defined]
+            lambda: FakeStreamingStorage(ciphertext)
+        )
+        client.app.dependency_overrides[get_conversion_repository] = (  # type: ignore[attr-defined]
+            lambda: FakeJobRepository(job)
+        )
+        _job = client.post(
+            "/api/guest/conversions/jobs",
+            json={"source_format": "pdf", "target_format": "docx", "input_key": "k"},
+        ).json()
+        response = client.get(
+            "/api/guest/conversions/jobs/test-job-id/download",
+            params={"guest_token": _job["guest_token"]},
+        )
+    assert response.status_code == 200
+    assert response.content == plaintext
+
+
 def test_guest_events_requires_token_missing_returns_401() -> None:
     with create_guest_test_client() as client:
         response = client.get("/api/guest/events/jobs/test-job-id")

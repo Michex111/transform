@@ -33,6 +33,8 @@ async def prepare_decrypted_object(
     encryption_service: FileEncryptionService | None,
     user_id: str,
     fencr_data_key: bytes | None = None,
+    *,
+    fencr_data_key_wrapped: str | None = None,
 ) -> AsyncGenerator[bytes]:
     """
     Open and validate an object for decrypted streaming BEFORE any response starts.
@@ -57,6 +59,9 @@ async def prepare_decrypted_object(
         fencr_data_key: Raw browser-upload key when the object can be a FENCR
             container. It is supplied by routes that can recover the wrapped
             key from file or job metadata.
+        fencr_data_key_wrapped: Wrapped FENCR key (hex) to unwrap only if the
+            object is actually a FENCR container. Deferring the unwrap avoids
+            touching a job's old input key when serving a TRENC output.
     """
     response: Any = await asyncio.to_thread(storage.get_object_stream, key)
     try:
@@ -83,6 +88,19 @@ async def prepare_decrypted_object(
 
         iterator = None
         if head[:len(_FENCR_MAGIC)] == _FENCR_MAGIC:
+            if (
+                fencr_data_key is None
+                and fencr_data_key_wrapped is not None
+                and encryption_service is not None
+            ):
+                try:
+                    fencr_data_key = encryption_service.decrypt_file(
+                        bytes.fromhex(fencr_data_key_wrapped), user_id
+                    )
+                except Exception as exc:
+                    raise DownloadDecryptionError(
+                        "Client-encrypted file could not be decrypted."
+                    ) from exc
             if encryption_service is None or fencr_data_key is None:
                 raise DownloadDecryptionError(
                     "Client-encrypted file cannot be downloaded without its data key."
@@ -147,6 +165,8 @@ async def iter_decrypted_object(
     encryption_service: FileEncryptionService | None,
     user_id: str,
     fencr_data_key: bytes | None = None,
+    *,
+    fencr_data_key_wrapped: str | None = None,
 ) -> AsyncGenerator[bytes]:
     """Stream a stored object while decrypting it chunk by chunk.
 
@@ -156,7 +176,12 @@ async def iter_decrypted_object(
     missing key/undecryptable container becomes a non-2xx response.
     """
     stream = await prepare_decrypted_object(
-        storage, key, encryption_service, user_id, fencr_data_key=fencr_data_key
+        storage,
+        key,
+        encryption_service,
+        user_id,
+        fencr_data_key=fencr_data_key,
+        fencr_data_key_wrapped=fencr_data_key_wrapped,
     )
     async for chunk in stream:
         yield chunk

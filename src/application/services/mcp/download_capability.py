@@ -74,9 +74,10 @@ class DownloadTarget:
     grant_id: str
     file_name: str | None = None
     file_id: str | None = None
-    #: Wrapped FENCR data key when the target is a client-encrypted file (or a
-    #: job carrying one). Carried on the target so redemption can decrypt the
-    #: stream without consulting the originating job.
+    #: Wrapped FENCR data key for a client-encrypted library file target.
+    #: Conversion outputs are worker-written TRENC, so a job target
+    #: deliberately carries no key (the job's wrapped key belongs to its FENCR
+    #: input and may be undecryptable after master-key rotation).
     data_key_wrapped: str | None = None
 
 
@@ -222,7 +223,6 @@ class MCPDownloadCapabilities:
             grant_id=grant.id,
             file_name=job.output_file.rsplit("/", 1)[-1],
             job_id=job.job_id,
-            data_key_wrapped=getattr(job, "data_key_wrapped", None),
         )
 
     async def _assert_folder(self, grant: Any, folder_id: str | None) -> None:

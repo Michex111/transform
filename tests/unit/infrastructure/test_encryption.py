@@ -57,6 +57,18 @@ class TestFileEncryptionService:
         with pytest.raises(Exception):
             service.decrypt_file(encrypted, "user-b")
 
+    def test_decrypt_file_falls_back_to_previous_master_key(self):
+        """Wrapped FENCR keys encrypted under a rotated master key still unwrap."""
+        key_a = _make_key()
+        key_b = _make_key()
+        old = FileEncryptionService(master_key=key_a)
+        encrypted = old.encrypt_file(b"old wrapped data key", "user-1")
+
+        rotated = FileEncryptionService(
+            master_key=key_b, previous_master_keys=[key_a]
+        )
+        assert rotated.decrypt_file(encrypted, "user-1") == b"old wrapped data key"
+
     def test_master_key_persistence(self):
         """Service should expose its master key."""
         service = _make_service()
