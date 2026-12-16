@@ -379,10 +379,22 @@ class TestClientSideFencrEncryption:
         assert service.is_fencr_file(blob) is True
 
     def test_is_fencr_file_rejects_plaintext_and_trenc(self):
-        """is_fencr_file must only match the FENCR magic, not other formats."""
+        """is_fencr_file must only match a plausible FENCR header."""
         service = _make_service()
         assert service.is_fencr_file(b"plain text") is False
         assert service.is_fencr_file(b"TRENC\x01") is False
+        assert service.is_fencr_file(b"FENCR safety plan\n" + b"x" * 80) is False
+
+    def test_is_encrypted_file_rejects_plaintext_with_trenc_prefix(self, tmp_path):
+        """A plaintext file starting with TRENC is not at-rest ciphertext."""
+        service = _make_service()
+        path = tmp_path / "plan.txt"
+        path.write_bytes(b"TRENCH safety plan\n" + b"x" * 80)
+        assert service.is_encrypted_file(path) is False
+
+        encrypted = tmp_path / "output.enc"
+        service.encrypt_file_to(tmp_path / "plan.txt", encrypted, "user-1")
+        assert service.is_encrypted_file(encrypted) is True
 
     def test_fencr_file_path_roundtrip(self, tmp_path):
         """Streaming file-based decrypt must reproduce plaintext."""

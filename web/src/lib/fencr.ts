@@ -36,6 +36,7 @@ export type Bytes = Uint8Array<ArrayBuffer>;
 export const FENCR_MAGIC: Bytes = new Uint8Array([0x46, 0x45, 0x4e, 0x43, 0x52]); // "FENCR"
 const AT_REST_MAGIC: Bytes = new Uint8Array([0x54, 0x52, 0x45, 0x4e, 0x43]); // "TRENC"
 const FENCR_VERSION = 0x01;
+const AT_REST_VERSION = 0x01;
 const SALT_LENGTH = 16;
 const NONCE_PREFIX_LENGTH = 8;
 const GCM_NONCE_LENGTH = NONCE_PREFIX_LENGTH + 4; // 12 bytes
@@ -66,18 +67,37 @@ function hasMagic(bytes: Uint8Array, magic: Uint8Array): boolean {
 }
 
 /**
+ * A container header is magic (5) + version (1) + big-endian chunk size (4) +
+ * salt (16) + nonce prefix (8). The magic alone is not enough: a plaintext file
+ * such as a document starting with "TRENCH safety plan" shares the `TRENC`
+ * prefix and would otherwise be mistaken for ciphertext.
+ */
+function hasPlausibleContainerHeader(
+  header: Uint8Array,
+  magic: Uint8Array,
+  version: number,
+): boolean {
+  if (header.length < HEADER_LENGTH) return false;
+  if (!hasMagic(header, magic)) return false;
+  if (header[magic.length] !== version) return false;
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  return view.getUint32(magic.length + 1, false) > 0;
+}
+
+/**
  * Identify an encrypted object before it is handed to a browser renderer.
  *
  * A PDF iframe, image element and media player cannot decrypt either Transform
- * container format. Reading only the five-byte magic keeps the check cheap for
- * very large files.
+ * container format. Reading only the fixed container header keeps the check
+ * cheap for very large files while validating the version and chunk size, so
+ * plaintext that merely starts with the magic is left alone.
  */
 export async function encryptedBlobContainer(
   blob: Blob,
 ): Promise<EncryptedBlobContainer | null> {
-  const prefix = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
-  if (hasMagic(prefix, FENCR_MAGIC)) return "FENCR";
-  if (hasMagic(prefix, AT_REST_MAGIC)) return "TRENC";
+  const header = new Uint8Array(await blob.slice(0, HEADER_LENGTH).arrayBuffer());
+  if (hasPlausibleContainerHeader(header, FENCR_MAGIC, FENCR_VERSION)) return "FENCR";
+  if (hasPlausibleContainerHeader(header, AT_REST_MAGIC, AT_REST_VERSION)) return "TRENC";
   return null;
 }
 

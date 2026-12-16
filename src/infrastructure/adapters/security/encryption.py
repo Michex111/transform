@@ -90,6 +90,50 @@ _FENCR_HKDF_INFO = b"transform-client-v1:enc"
 _FENCR_HEADER_LEN = len(_FENCR_MAGIC) + 1 + 4 + _FENCR_SALT_LEN + _FENCR_NONCE_PREFIX_LEN  # 34
 
 
+def _has_plausible_header(
+    data: bytes,
+    *,
+    magic: bytes,
+    version: bytes,
+    header_len: int,
+) -> bool:
+    """Whether ``data`` starts with a plausible container header.
+
+    A plaintext file can legitimately begin with the same five bytes as the
+    magic (e.g. ``"TRENCH safety plan"``), so the magic alone is not enough to
+    classify an object as ciphertext. Require a complete header, a supported
+    version byte, and a positive chunk size — the fields every v1 container has.
+    """
+    if len(data) < header_len or not data.startswith(magic):
+        return False
+    if data[len(magic): len(magic) + 1] != version:
+        return False
+    chunk_size = int.from_bytes(
+        data[len(magic) + 1: len(magic) + 5], "big"
+    )
+    return chunk_size > 0
+
+
+def has_trenc_header(data: bytes) -> bool:
+    """True when ``data`` begins with a plausible TRENC v1 header."""
+    return _has_plausible_header(
+        data,
+        magic=_STREAM_MAGIC,
+        version=_STREAM_VERSION,
+        header_len=_STREAM_HEADER_LEN,
+    )
+
+
+def has_fencr_header(data: bytes) -> bool:
+    """True when ``data`` begins with a plausible FENCR v1 header."""
+    return _has_plausible_header(
+        data,
+        magic=_FENCR_MAGIC,
+        version=_FENCR_VERSION,
+        header_len=_FENCR_HEADER_LEN,
+    )
+
+
 def _validate_master_key(key: bytes) -> None:
     """Validate a Fernet-format master key (base64 of 32 raw bytes)."""
     try:
@@ -298,7 +342,7 @@ class FileEncryptionService:
 
     def is_encrypted_file(self, path: str | Path) -> bool:
         """
-        Return True when ``path`` begins with the streaming ciphertext magic.
+        Return True when ``path`` begins with a plausible TRENC v1 header.
 
         Used by the worker (and download path) to decide whether a stored
         object is at-rest ciphertext or plaintext. Because uploads are written
@@ -309,7 +353,7 @@ class FileEncryptionService:
         """
         try:
             with open(path, "rb") as f:
-                return f.read(len(_STREAM_MAGIC)) == _STREAM_MAGIC
+                return has_trenc_header(f.read(_STREAM_HEADER_LEN))
         except OSError:
             return False
 
@@ -405,8 +449,8 @@ class FileEncryptionService:
 
     def is_fencr_file(self, path: str | Path | bytes) -> bool:
         """
-        Return True when ``path`` (or the given bytes) begins with the FENCR
-        magic used by client-side encrypted uploads.
+        Return True when ``path`` (or the given bytes) begins with a plausible
+        FENCR v1 header used by client-side encrypted uploads.
 
         Unlike :meth:`is_encrypted_file` (which detects at-rest TRENC
         ciphertext produced by the worker), this detects the browser-produced
@@ -414,10 +458,10 @@ class FileEncryptionService:
         FENCR first, then TRENC.
         """
         if isinstance(path, bytes):
-            return path.startswith(_FENCR_MAGIC)
+            return has_fencr_header(path)
         try:
             with open(path, "rb") as f:
-                return f.read(len(_FENCR_MAGIC)) == _FENCR_MAGIC
+                return has_fencr_header(f.read(_FENCR_HEADER_LEN))
         except OSError:
             return False
 

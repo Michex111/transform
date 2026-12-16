@@ -6,10 +6,10 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from src.infrastructure.adapters.security.encryption import (
-    _FENCR_MAGIC,
     FileEncryptionService,
     _STREAM_HEADER_LEN,
-    _STREAM_MAGIC,
+    has_fencr_header,
+    has_trenc_header,
 )
 from src.infrastructure.adapters.storage.minio_storage_adapter import MinioFileStorageAdapter
 
@@ -87,7 +87,7 @@ async def prepare_decrypted_object(
             return chunk if chunk is not None else b""
 
         iterator = None
-        if head[:len(_FENCR_MAGIC)] == _FENCR_MAGIC:
+        if has_fencr_header(head):
             if (
                 fencr_data_key is None
                 and fencr_data_key_wrapped is not None
@@ -108,7 +108,7 @@ async def prepare_decrypted_object(
             iterator = encryption_service.iter_decrypt_fencr(
                 _peeked_read, fencr_data_key
             )
-        elif head[:len(_STREAM_MAGIC)] == _STREAM_MAGIC:
+        elif has_trenc_header(head):
             if encryption_service is None:
                 raise DownloadDecryptionError(
                     "Encrypted output cannot be downloaded without an encryption key."
