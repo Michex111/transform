@@ -2,14 +2,17 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from src.application.services.mcp.download_capability import DownloadUnavailable, MCPDownloadCapabilities
 from src.infrastructure.adapters.security.encryption import FileEncryptionService
 from src.infrastructure.adapters.storage.minio_storage_adapter import MinioFileStorageAdapter
 from src.infrastructure.logging.audit import log_data_access
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    prepare_decrypted_object,
+)
 from src.presentation.api.dependencies.mcp_download import get_mcp_download_capabilities
 from src.presentation.api.dependencies.service_dependencies import (
     get_encryption_service,
@@ -83,14 +86,22 @@ async def redeem_download(
         fencr_data_key = encryption.decrypt_file(
             bytes.fromhex(wrapped_key), str(target.user_id)
         )
-    return StreamingResponse(
-        iter_decrypted_object(
+    try:
+        stream = await prepare_decrypted_object(
             storage,
             target.output_key,
             encryption,
             str(target.user_id),
             fencr_data_key=fencr_data_key,
-        ),
+        )
+    except DownloadDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            headers=_HEADERS,
+        ) from exc
+    return StreamingResponse(
+        stream,
         media_type="application/octet-stream",
         headers={
             **_HEADERS,

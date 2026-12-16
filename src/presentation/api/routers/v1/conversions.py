@@ -33,7 +33,10 @@ from src.infrastructure.logging.audit import log_data_access
 from src.infrastructure.converters.conversion_map import build_conversion_map
 from src.infrastructure.converters.converter_registry import get_registry
 from src.presentation.api.dependencies.auth_dependencies import CurrentUser, RequestOrigin
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    prepare_decrypted_object,
+)
 from src.presentation.api.dependencies.job_access import assert_job_owner
 from src.presentation.api.http_headers import content_disposition_attachment
 from src.presentation.api.dependencies.service_dependencies import (
@@ -676,14 +679,20 @@ async def download_conversion_output(
         resource="conversion_output",
         job_id=job.job_id,
     )
-    return StreamingResponse(
-        iter_decrypted_object(
+    try:
+        stream = await prepare_decrypted_object(
             storage,
             job.output_file,
             encryption_service,
             actor_key,
             fencr_data_key=fencr_data_key,
-        ),
+        )
+    except DownloadDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    return StreamingResponse(
+        stream,
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": content_disposition_attachment(

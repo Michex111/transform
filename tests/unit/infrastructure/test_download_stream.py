@@ -8,7 +8,11 @@ import pytest
 
 from src.infrastructure.adapters.security.encryption import FileEncryptionService
 from src.infrastructure.adapters.storage.minio_storage_adapter import MinioFileStorageAdapter
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    iter_decrypted_object,
+    prepare_decrypted_object,
+)
 
 
 def _make_service() -> FileEncryptionService:
@@ -183,6 +187,21 @@ def test_iter_decrypted_object_wrong_user_fails() -> None:
             pass
 
     with pytest.raises(Exception):
+        asyncio.run(_run())
+
+    assert storage.last_response is not None
+    assert storage.last_response.closed
+
+
+def test_prepare_decrypted_object_validates_before_streaming() -> None:
+    """A missing FENCR key fails at preparation, not mid-response."""
+    service = _make_service()
+    storage = FakeStreamingStorage(b"FENCR" + bytes(100))
+
+    async def _run() -> None:
+        await prepare_decrypted_object(storage, "input.enc", service, "7")
+
+    with pytest.raises(DownloadDecryptionError, match="without its data key"):
         asyncio.run(_run())
 
     assert storage.last_response is not None

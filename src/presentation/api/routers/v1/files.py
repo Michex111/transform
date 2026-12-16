@@ -30,7 +30,10 @@ from src.infrastructure.adapters.storage.sanitize import (
 )
 from src.infrastructure.logging.audit import log_data_access
 from src.presentation.api.dependencies.auth_dependencies import CurrentUser
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    prepare_decrypted_object,
+)
 from src.presentation.api.http_headers import content_disposition_attachment
 from src.presentation.api.dependencies.service_dependencies import (
     get_conversion_repository,
@@ -583,14 +586,20 @@ async def stream_file(
         fencr_data_key = encryption_service.decrypt_file(
             bytes.fromhex(row.data_key_wrapped), str(current_user.id)
         )
-    return StreamingResponse(
-        iter_decrypted_object(
+    try:
+        stream = await prepare_decrypted_object(
             storage,
             row.file_key,
             encryption_service,
             str(current_user.id),
             fencr_data_key=fencr_data_key,
-        ),
+        )
+    except DownloadDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    return StreamingResponse(
+        stream,
         media_type=_stream_media_type(row.file_name, row.mime_type),
         headers={
             # The name is user-supplied (upload or rename), so it is encoded

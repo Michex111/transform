@@ -46,7 +46,10 @@ from src.infrastructure.adapters.storage.minio_storage_adapter import (
 )
 from src.infrastructure.config.settings import get_settings
 from src.infrastructure.converters.conversion_map import build_conversion_map
-from src.presentation.api.dependencies.download_stream import iter_decrypted_object
+from src.presentation.api.dependencies.download_stream import (
+    DownloadDecryptionError,
+    prepare_decrypted_object,
+)
 from src.presentation.api.http_headers import content_disposition_attachment
 from src.presentation.api.dependencies.service_dependencies import (
     get_conversion_repository,
@@ -340,14 +343,20 @@ async def download_conversion_output(
 
     # Encryption enabled → decrypt on the fly with the fixed "guest" actor key
     # (the job's user_id is None).
-    return StreamingResponse(
-        iter_decrypted_object(
+    try:
+        stream = await prepare_decrypted_object(
             storage,
             job.output_file,
             encryption_service,
             "guest",
             fencr_data_key=fencr_data_key,
-        ),
+        )
+    except DownloadDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    return StreamingResponse(
+        stream,
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": content_disposition_attachment(
