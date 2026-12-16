@@ -172,7 +172,7 @@ export function Composer({
           anchored above this card. */}
       <div className="relative rounded-2xl border border-outline-strong bg-surface-variant/40 p-1.5 shadow-lg shadow-black/20 transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25">
         {attachments.length > 0 && (
-          <div className="px-0.5 pb-2">
+          <div className="max-h-12 overflow-y-auto overscroll-contain px-0.5 pb-2 sm:max-h-20">
             <AttachmentChips
               attachments={attachments}
               onRemove={onRemoveAttachment}
@@ -224,7 +224,7 @@ export function Composer({
                 ? `${listboxId}-option-${mentionState.activeIndex}`
                 : undefined
             }
-            className="max-h-40 min-h-9 w-full resize-none bg-transparent px-1 py-1.5 text-sm text-on-background placeholder:text-muted focus:outline-none disabled:cursor-not-allowed"
+            className="max-h-24 min-h-9 w-full resize-none bg-transparent px-1 py-1.5 text-base text-on-background placeholder:text-muted focus:outline-none disabled:cursor-not-allowed sm:max-h-40 sm:text-sm"
           />
           {streaming ? (
             <button
@@ -263,7 +263,7 @@ export function Composer({
           />
         )}
       </div>
-      <div className="flex items-center justify-between gap-3 px-2 pt-1.5">
+      <div className="hidden items-center justify-between gap-3 px-2 pt-1.5 sm:flex">
         <p className="text-[11px] text-muted">
           Enter to send, Shift+Enter for a new line. Type <kbd className="font-sans font-semibold">@</kbd> to
           reference a file.

@@ -13,6 +13,35 @@ export function AppShell() {
   const location = useLocation();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const isAssistant = location.pathname === "/app/assistant";
+
+  // Safari leaves `100dvh` based on the layout viewport when the software
+  // keyboard opens. The assistant is a constrained, app-like page, so size its
+  // shell from the visual viewport instead and let its transcript absorb the
+  // difference. Other pages keep normal document scrolling.
+  useEffect(() => {
+    if (!isAssistant) return;
+    const viewport = window.visualViewport;
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    const updateHeight = () => {
+      shell.style.setProperty(
+        "--app-visual-height",
+        `${viewport?.height ?? window.innerHeight}px`,
+      );
+    };
+
+    updateHeight();
+    viewport?.addEventListener("resize", updateHeight);
+    window.addEventListener("resize", updateHeight);
+    return () => {
+      viewport?.removeEventListener("resize", updateHeight);
+      window.removeEventListener("resize", updateHeight);
+      shell.style.removeProperty("--app-visual-height");
+    };
+  }, [isAssistant]);
 
   // Close the mobile "More" menu when the route changes.
   useEffect(() => {
@@ -42,7 +71,14 @@ export function AppShell() {
   }, [moreOpen]);
 
   return (
-    <div className="flex min-h-dvh bg-background">
+    <div
+      ref={shellRef}
+      className={`flex bg-background ${
+        isAssistant
+          ? "h-[var(--app-visual-height,100dvh)] min-h-0 overflow-hidden"
+          : "min-h-dvh"
+      }`}
+    >
       {/* Desktop sidebar — stays fixed to the viewport while content scrolls.
           `sticky top-0 self-start h-dvh` pins it and prevents it from
           stretching to the height of the (taller) content. */}
@@ -101,7 +137,7 @@ export function AppShell() {
       </aside>
 
       {/* Main content — only this animates between routes */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Phone top bar. The sidebar owns the desktop account affordances at
             `lg`, so this is the only way to reach the account from a phone, and
             it mirrors the public header's sticky/blur treatment so the two
@@ -112,21 +148,14 @@ export function AppShell() {
           <ProfileMenu {...PHONE_MENU} align="right" placement="down" />
         </header>
 
-        {/* The content container's own padding. Deliberately on the shared
-            shell so every page has the same gutter.
-
-            This `py-5`, the phone header above (`h-14`, `lg:hidden`) and the
-            bottom nav below (`lg:hidden`) are the chrome the Assistant page's
-            height calc subtracts — 10rem below `lg`, and only this padding at
-            it. The coupling is spelled out here because it is otherwise
-            invisible, and it has already drifted twice: the most recent
-            constants left the Assistant card 48px short of the bottom on
-            desktop (the `lg` value assumed a header that is hidden there) and
-            9px short on a phone (the bottom nav is content-driven, and
-            measured 63.17px rather than the 64px the old value implied).
-
-            So: changing any of those three means changing that calc too. */}
-        <main className="flex-1 px-4 py-5 sm:px-6 lg:px-7">
+        {/* The shared gutter applies to every page. On the assistant route the
+            main area is a flex region, so the page receives the exact space left
+            after this padding, the phone header, and the bottom navigation. */}
+        <main
+          className={`min-h-0 flex-1 px-4 py-5 sm:px-6 lg:px-7 ${
+            isAssistant ? "flex" : ""
+          }`}
+        >
           {/* Animate each page in on mount. We deliberately do NOT use
               AnimatePresence mode="wait" here: when SSE job updates or the
               Queue's layout animations re-render the exiting page, the exit
@@ -137,6 +166,7 @@ export function AppShell() {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className={isAssistant ? "min-h-0 min-w-0 flex-1" : undefined}
           >
             <Outlet />
           </motion.div>
@@ -153,7 +183,7 @@ export function AppShell() {
             iOS home indicator (a no-op where the inset is 0). */}
         <div
           ref={moreRef}
-          className="sticky bottom-0 pb-[env(safe-area-inset-bottom)] lg:hidden"
+          className="sticky bottom-0 shrink-0 pb-[env(safe-area-inset-bottom)] lg:hidden"
         >
           {moreOpen && (
             <div className="absolute bottom-full right-0 left-0 border-t border-outline bg-surface shadow-lg">
