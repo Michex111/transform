@@ -48,6 +48,11 @@ class UserFileModel(Base):
     )
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False, default="application/octet-stream")
+    # Fernet ciphertext (hex) of the browser's raw FENCR data key, wrapped with
+    # the owner's derived key. Present only for a client-encrypted upload that
+    # was registered as a library file; kept with the file so previews and
+    # downloads do not depend on the originating job still existing.
+    data_key_wrapped: Mapped[str | None] = mapped_column(String, nullable=True)
     is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.text("false"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

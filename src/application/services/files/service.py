@@ -53,6 +53,7 @@ class FileRepositoryPort(Protocol):
         self, *, user_id: int, file_key: str, file_name: str,
         file_size_bytes: int, mime_type: str, file_extension: str = "",
         folder_id: str | None = None, expires_at=None,
+        data_key_wrapped: str | None = None,
     ) -> str: ...
 
     async def get_by_id(self, file_id: str) -> UserFileModel | None: ...
@@ -572,11 +573,21 @@ class FileService:
             )
         return max_size
 
-    async def complete_upload(self, user_id: int, session: UploadSession) -> str:
+    async def complete_upload(
+        self,
+        user_id: int,
+        session: UploadSession,
+        *,
+        data_key_wrapped: str | None = None,
+    ) -> str:
         """
         Finalize a verified upload: enforce the per-file cap and the account
         storage quota, validate the target folder, and persist the file record.
         Returns the new file id.
+
+        ``data_key_wrapped`` is the at-rest wrapped FENCR data key when the
+        uploaded object is a client-encrypted conversion input. It is stored
+        with the file so its download paths can decrypt it without the job.
         """
         stats = await self._storage.stat_object(session.object_key) or {}
         # The size is MEASURED here, not taken from the session. This is what
@@ -681,6 +692,7 @@ class FileService:
                 file_name, file_extension, stats.get("content_type")
             ),
             folder_id=session.folder_id,
+            data_key_wrapped=data_key_wrapped,
         )
 
     @staticmethod

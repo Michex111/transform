@@ -42,7 +42,7 @@ async def iter_decrypted_object(
         user_id: Owner id used to derive the per-user decryption key.
         fencr_data_key: Raw browser-upload key when the object can be a FENCR
             container. It is supplied by routes that can recover the wrapped
-            key from job metadata.
+            key from file or job metadata.
     """
     response: Any = await asyncio.to_thread(storage.get_object_stream, key)
     try:

@@ -73,8 +73,24 @@ async def redeem_download(
         grant_id=target.grant_id,
     )
     name = target.file_name or target.output_key.rsplit("/", 1)[-1]
+    # Recover the wrapped FENCR key carried by the authorized target (a library
+    # file keeps its own, independent of the originating job's lifetime). A key
+    # that is absent leaves ``fencr_data_key`` unset, which keeps the missing-key
+    # rejection in ``iter_decrypted_object`` rather than streaming ciphertext.
+    fencr_data_key = None
+    wrapped_key = getattr(target, "data_key_wrapped", None)
+    if wrapped_key and encryption is not None:
+        fencr_data_key = encryption.decrypt_file(
+            bytes.fromhex(wrapped_key), str(target.user_id)
+        )
     return StreamingResponse(
-        iter_decrypted_object(storage, target.output_key, encryption, str(target.user_id)),
+        iter_decrypted_object(
+            storage,
+            target.output_key,
+            encryption,
+            str(target.user_id),
+            fencr_data_key=fencr_data_key,
+        ),
         media_type="application/octet-stream",
         headers={
             **_HEADERS,

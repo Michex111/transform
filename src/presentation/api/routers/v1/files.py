@@ -573,8 +573,24 @@ async def stream_file(
         resource="library_file",
         file_id=file_id,
     )
+    # A FENCR file keeps its wrapped data key on the file row, so it can still
+    # be decrypted after the conversion job that produced it is gone. The actor
+    # is the owner whose key wrapped it; a row without a key leaves
+    # ``fencr_data_key`` unset and the streaming helper rejects FENCR bytes
+    # rather than serving ciphertext.
+    fencr_data_key = None
+    if getattr(row, "data_key_wrapped", None):
+        fencr_data_key = encryption_service.decrypt_file(
+            bytes.fromhex(row.data_key_wrapped), str(current_user.id)
+        )
     return StreamingResponse(
-        iter_decrypted_object(storage, row.file_key, encryption_service, str(current_user.id)),
+        iter_decrypted_object(
+            storage,
+            row.file_key,
+            encryption_service,
+            str(current_user.id),
+            fencr_data_key=fencr_data_key,
+        ),
         media_type=_stream_media_type(row.file_name, row.mime_type),
         headers={
             # The name is user-supplied (upload or rename), so it is encoded

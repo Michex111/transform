@@ -74,6 +74,10 @@ class DownloadTarget:
     grant_id: str
     file_name: str | None = None
     file_id: str | None = None
+    #: Wrapped FENCR data key when the target is a client-encrypted file (or a
+    #: job carrying one). Carried on the target so redemption can decrypt the
+    #: stream without consulting the originating job.
+    data_key_wrapped: str | None = None
 
 
 class MCPDownloadCapabilities:
@@ -196,6 +200,7 @@ class MCPDownloadCapabilities:
                 grant_id=grant.id,
                 file_name=getattr(row, "file_name", None),
                 file_id=getattr(row, "id", file_id),
+                data_key_wrapped=getattr(row, "data_key_wrapped", None),
             )
 
         job = await self._conversions.get_conversion_job(job_id or "")
@@ -217,6 +222,7 @@ class MCPDownloadCapabilities:
             grant_id=grant.id,
             file_name=job.output_file.rsplit("/", 1)[-1],
             job_id=job.job_id,
+            data_key_wrapped=getattr(job, "data_key_wrapped", None),
         )
 
     async def _assert_folder(self, grant: Any, folder_id: str | None) -> None:

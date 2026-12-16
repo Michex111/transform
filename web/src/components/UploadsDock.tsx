@@ -46,7 +46,7 @@ export function UploadsDock() {
   const [announcement, setAnnouncement] = useState("");
   const previousStatuses = useRef<Map<string, string>>(new Map());
   const announceSeeded = useRef(false);
-  const autoDismissTimers = useRef<Map<string, ReturnType<typeof window.setTimeout>>>(new Map());
+  const autoDismissTimers = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     // Seed on the first render so rows restored from storage are not announced
