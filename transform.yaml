@@ -1,0 +1,35 @@
+version: 1
+services:
+  api:
+    type: container
+    watch:
+      - src/**
+      - workers/**
+      - pyproject.toml
+      - uv.lock
+    build:
+      context: .
+      dockerfile: deployment/docker/worker.Dockerfile
+    run:
+      port: 8000
+      command: uv run uvicorn src.presentation.api.main:app --host 0.0.0.0 --port 8000 --proxy-headers "--forwarded-allow-ips=*"
+      health: { http: /health, timeout: 3m }
+      resources: { cpu: 0.5, memory: 512Mi }
+      secrets:
+        - SECRET_KEY
+        - DATABASE_URL
+        - REDIS_URL
+        - BACKBLAZE_ENDPOINT
+        - BACKBLAZE_ACCESS_KEY
+        - BACKBLAZE_SECRET_KEY
+        - BASE_TARGET_KEY
+
+  web:
+    type: static
+    watch:
+      - web/**
+    build:
+      image: node:22
+      # VITE_* values are baked into the bundle. The copy to 404.html keeps client-side routes working.
+      command: cd web && npm ci && VITE_API_BASE_URL=https://api-fxaz.deploy.transform-to.com/api npm run build && cp dist/index.html dist/404.html
+      output: web/dist
